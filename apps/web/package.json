@@ -1,0 +1,38 @@
+{
+  "name": "@voice-agent/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vinext dev --port 3000",
+    "build": "vinext build",
+    "typecheck": "tsc --noEmit",
+    "deploy": "vinext deploy"
+  },
+  "dependencies": {
+    "@react-three/drei": "^10.0.0",
+    "@react-three/fiber": "^9.0.0",
+    "@react-three/postprocessing": "^3.0.0",
+    "@voice-agent/shared": "workspace:*",
+    "next": "15.0.3",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5",
+    "three": "^0.169.0",
+    "vinext": "^0.0.44",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.33.2",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.169.0",
+    "@vitejs/plugin-rsc": "^0.5.24",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "react-server-dom-webpack": "^19.2.5",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.6.3",
+    "vite": "^8.0.10",
+    "wrangler": "^4.85.0"
+  }
+}

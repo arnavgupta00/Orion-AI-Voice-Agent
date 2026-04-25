@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "voice-agent-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-04-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "account_id": "604aa516310f147817bea0cf2c82336b",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [
+      { "name": "VOICE_SESSION", "class_name": "VoiceSessionDO" }
+    ]
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "migrations": [
+    { "tag": "v1", "new_classes": ["VoiceSessionDO"] }
+  ],
+  "vars": {
+    "VOICE_AGENT_DEFAULT_PRESET": "balanced",
+    "VOICE_AGENT_SYSTEM_PROMPT": "You are a friendly, concise voice assistant. Keep replies under two sentences.",
+    "RTK_BASE_URL": "https://rtk.realtime.cloudflare.com/v2",
+    "OPENAI_BASE_URL": "https://api.openai.com/v1",
+    "OPENAI_MODEL": "gpt-4o-mini",
+    "WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
+    "ALLOWED_ORIGINS": "*"
+  }
+  // Secrets (set via `wrangler secret put`):
+  //   DEEPGRAM_API_KEY, RTK_ORG_ID, RTK_API_KEY,
+  //   OPENAI_API_KEY (optional), ELEVENLABS_API_KEY (optional),
+  //   CARTESIA_API_KEY (optional), CLOUDFLARE_API_TOKEN
+}

@@ -1,0 +1,12 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.local
+dist/
+build/
+.next/
+.vinext/
+.turbo/
+.DS_Store
+*.log

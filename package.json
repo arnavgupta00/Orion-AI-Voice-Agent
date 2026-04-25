@@ -1,0 +1,24 @@
+{
+  "name": "voice-agent-template",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cloudflare + Deepgram voice agent template with provider-adapter architecture.",
+  "packageManager": "pnpm@10.17.1",
+  "scripts": {
+    "dev": "pnpm -r --parallel run dev",
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm -r run typecheck",
+    "deploy": "pnpm -r run deploy"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  },
+  "pnpm": {
+    "peerDependencyRules": {
+      "allowedVersions": {
+        "react": "19",
+        "react-dom": "19"
+      }
+    }
+  }
+}
