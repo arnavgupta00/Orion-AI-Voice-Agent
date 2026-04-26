@@ -25,9 +25,19 @@ export function resolveProviderConfig(
     ? { provider: "deepgram", model: preset === "premium" || preset === "ultra" ? "flux" : "nova-3", language: "en" }
     : { provider: "mock" };
 
-  // LLM auto-upgrade order: OpenAI-compatible (paid) > Workers AI (free) > Mock
+  // LLM auto-upgrade order: RemoteAgent (Codex/Claude on the user's Mac) >
+  // OpenAI-compatible (paid) > Workers AI (free) > Mock
   let llm: VoiceAgentProviderConfig["llm"];
-  if (haveOpenAI) {
+  const executorMode = env.VOICE_AGENT_EXECUTOR ?? "llm";
+  if (executorMode === "codex" || executorMode === "claude") {
+    llm = {
+      provider: "remote-agent",
+      executor: executorMode,
+      defaultCwd: env.VOICE_AGENT_BRIDGE_DEFAULT_CWD ?? "~/programming/projects",
+      sandbox: env.VOICE_AGENT_BRIDGE_SANDBOX ?? "workspace-write",
+      approvalPolicy: env.VOICE_AGENT_BRIDGE_APPROVAL_POLICY ?? "on-request",
+    };
+  } else if (haveOpenAI) {
     llm = {
       provider: "openai-compatible",
       baseUrl: env.OPENAI_BASE_URL,

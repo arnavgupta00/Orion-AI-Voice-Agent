@@ -32,6 +32,10 @@ import { MockSTTProvider } from "../providers/stt/MockSTTProvider.js";
 import { MockLLMProvider } from "../providers/llm/MockLLMProvider.js";
 import { OpenAICompatibleLLMProvider } from "../providers/llm/OpenAICompatibleLLMProvider.js";
 import { WorkersAILLMProvider } from "../providers/llm/WorkersAILLMProvider.js";
+import {
+  RemoteAgentLLMProvider,
+  type BridgeSubscription,
+} from "../providers/llm/RemoteAgentLLMProvider.js";
 import { BrowserTTSProvider } from "../providers/tts/BrowserTTSProvider.js";
 import { DeepgramTTSProvider } from "../providers/tts/DeepgramTTSProvider.js";
 import { ElevenLabsTTSProvider } from "../providers/tts/ElevenLabsTTSProvider.js";
@@ -70,6 +74,18 @@ export class VoiceSessionDO {
   private sfu: SfuState | null = null;
   /** Public origin (https://...) used to mint adapter callback URLs. */
   private publicOrigin = "";
+  /**
+   * Per-requestId subscribers fed by `bridge.event` ClientEvents from the
+   * browser. `RemoteAgentLLMProvider` registers a subscription for the
+   * lifetime of one turn.
+   */
+  private bridgeSubscribers = new Map<
+    string,
+    {
+      push: (ev: import("@voice-agent/shared").BridgeExecutorEvent) => void;
+      end: () => void;
+    }
+  >();
 
   constructor(
     private state: DurableObjectState,
@@ -162,7 +178,16 @@ export class VoiceSessionDO {
         ? new OpenAICompatibleLLMProvider(cfg.llm.apiKey, cfg.llm.baseUrl, cfg.llm.model)
         : cfg.llm.provider === "workers-ai"
           ? new WorkersAILLMProvider(this.env.AI, cfg.llm.model)
-          : new MockLLMProvider();
+          : cfg.llm.provider === "remote-agent"
+            ? new RemoteAgentLLMProvider({
+                executor: cfg.llm.executor,
+                defaultCwd: cfg.llm.defaultCwd,
+                sandbox: cfg.llm.sandbox,
+                approvalPolicy: cfg.llm.approvalPolicy,
+                emit: (ev) => this.send(ev),
+                subscribe: (id) => this.openBridgeSubscription(id),
+              })
+            : new MockLLMProvider();
 
     const tts =
       cfg.tts.provider === "elevenlabs"
@@ -237,7 +262,73 @@ export class VoiceSessionDO {
         // (LLM → TTS → audio frames) without needing a microphone.
         this.runtime?.debugInjectFinal(msg.text);
         return;
+      case "bridge.event": {
+        const sub = this.bridgeSubscribers.get(msg.requestId);
+        if (!sub) return;
+        sub.push(msg.event);
+        if (msg.event.kind === "done" || msg.event.kind === "error") {
+          sub.end();
+        }
+        return;
+      }
+      case "bridge.status":
+        // Informational only — web layer surfaces this to the user. The
+        // worker does not act on it directly today.
+        if (!msg.connected) {
+          // If the bridge dropped mid-turn, fail any in-flight subscribers
+          // so the LLM stream terminates instead of hanging.
+          for (const sub of this.bridgeSubscribers.values()) {
+            sub.push({
+              kind: "error",
+              error: `bridge disconnected${msg.reason ? `: ${msg.reason}` : ""}`,
+            });
+            sub.end();
+          }
+        }
+        return;
     }
+  }
+
+  /**
+   * Open a bridge-event subscription for one Codex/Claude turn. Backed by
+   * a small async queue so the LLM provider can `await next()` between
+   * chunks.
+   */
+  private openBridgeSubscription(requestId: string): BridgeSubscription {
+    const queue: import("@voice-agent/shared").BridgeExecutorEvent[] = [];
+    let waker: (() => void) | null = null;
+    let closed = false;
+
+    const wake = () => {
+      const w = waker;
+      waker = null;
+      w?.();
+    };
+
+    const entry = {
+      push: (ev: import("@voice-agent/shared").BridgeExecutorEvent) => {
+        if (closed) return;
+        queue.push(ev);
+        wake();
+      },
+      end: () => {
+        closed = true;
+        wake();
+        this.bridgeSubscribers.delete(requestId);
+      },
+    };
+    this.bridgeSubscribers.set(requestId, entry);
+
+    return {
+      next: async () => {
+        while (true) {
+          if (queue.length) return queue.shift()!;
+          if (closed) return null;
+          await new Promise<void>((r) => (waker = r));
+        }
+      },
+      close: () => entry.end(),
+    };
   }
 
   private send(event: ServerEvent): void {

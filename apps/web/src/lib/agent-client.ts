@@ -16,6 +16,11 @@ import { PCMPlayer } from "./audio/pcm-player.js";
 import { SfuTransport } from "./webrtc/sfu-transport.js";
 import { useAgentSession } from "./use-agent-session.js";
 import { speakWithWebSpeech, cancelWebSpeech } from "./tts/web-speech.js";
+import {
+  BridgeClient,
+  getBridgeTokenFromStorage,
+  type BridgeStatus,
+} from "./bridge-client.js";
 
 export type AgentClientOpts = {
   workerBaseUrl: string;
@@ -23,6 +28,12 @@ export type AgentClientOpts = {
   systemPrompt?: string;
   /** Force-disable SFU (debug). Defaults to false (SFU enabled). */
   disableSfu?: boolean;
+  /**
+   * Optional override for the local-bridge daemon URL. Defaults to
+   * `ws://127.0.0.1:8585`. Token is read from
+   * `localStorage.voiceAgentBridgeToken`.
+   */
+  bridgeUrl?: string;
 };
 
 export class AgentClient {
@@ -33,9 +44,49 @@ export class AgentClient {
   private rafId: number | null = null;
   private opts: AgentClientOpts;
   private sfuActive = false;
+  private bridge: BridgeClient | null = null;
+  private bridgeStatus: BridgeStatus = { kind: "disconnected" };
 
   constructor(opts: AgentClientOpts) {
     this.opts = opts;
+    this.maybeStartBridge();
+  }
+
+  private maybeStartBridge(): void {
+    const token = getBridgeTokenFromStorage();
+    if (!token) return;
+    this.bridge = new BridgeClient(
+      { token, ...(this.opts.bridgeUrl ? { url: this.opts.bridgeUrl } : {}) },
+      {
+        onStatus: (status) => {
+          this.bridgeStatus = status;
+          useAgentSession.getState().set({
+            bridge: status,
+          });
+          // Inform the worker so it can fail in-flight requests if the
+          // daemon dies mid-turn.
+          if (status.kind === "connected") {
+            this.send({ type: "bridge.status", connected: true });
+          } else if (
+            status.kind === "disconnected" ||
+            status.kind === "auth_failed" ||
+            status.kind === "error"
+          ) {
+            this.send({
+              type: "bridge.status",
+              connected: false,
+              reason: "reason" in status ? status.reason : status.kind,
+            });
+          }
+        },
+        onEvent: (requestId, event) => {
+          // Relay daemon events upstream to the worker so the
+          // RemoteAgentLLMProvider sees them.
+          this.send({ type: "bridge.event", requestId, event });
+        },
+      },
+    );
+    this.bridge.connect();
   }
 
   async start(): Promise<void> {
@@ -101,6 +152,8 @@ export class AgentClient {
     this.ws?.close();
     this.ws = null;
     this.sfuActive = false;
+    this.bridge?.close();
+    this.bridge = null;
   }
 
   interrupt(): void {
@@ -196,6 +249,40 @@ export class AgentClient {
         return;
       case "error":
         s.set({ error: msg.error });
+        return;
+      case "bridge.request":
+        if (!this.bridge) {
+          // No daemon configured — fail the request immediately so the
+          // LLM stream terminates instead of hanging.
+          this.send({
+            type: "bridge.event",
+            requestId: msg.requestId,
+            event: {
+              kind: "error",
+              error:
+                "local-bridge daemon not paired. Set localStorage.voiceAgentBridgeToken and run `pnpm -C apps/local-bridge dev`.",
+            },
+          });
+          this.send({
+            type: "bridge.event",
+            requestId: msg.requestId,
+            event: { kind: "done" },
+          });
+          return;
+        }
+        this.bridge.sendRequest({
+          requestId: msg.requestId,
+          executor: msg.executor,
+          prompt: msg.prompt,
+          ...(msg.threadId ? { threadId: msg.threadId } : {}),
+          cwd: msg.cwd,
+          sandbox: msg.sandbox,
+          approvalPolicy: msg.approvalPolicy,
+          ...(msg.systemPrompt ? { systemPrompt: msg.systemPrompt } : {}),
+        });
+        return;
+      case "bridge.cancel":
+        this.bridge?.cancel(msg.requestId);
         return;
     }
   }

@@ -15,6 +15,16 @@ export interface Env {
   OPENAI_MODEL: string;
   WORKERS_AI_MODEL: string;
   ALLOWED_ORIGINS: string;
+  /**
+   * Selects the LLM stack:
+   *   - "llm"    (default): use the configured cloud LLM (workers-ai / openai)
+   *   - "codex"  : route turns to the local-bridge daemon's Codex executor
+   *   - "claude" : route turns to the local-bridge daemon's Claude executor
+   */
+  VOICE_AGENT_EXECUTOR?: "llm" | "codex" | "claude";
+  VOICE_AGENT_BRIDGE_DEFAULT_CWD?: string;
+  VOICE_AGENT_BRIDGE_SANDBOX?: "read-only" | "workspace-write" | "danger-full-access";
+  VOICE_AGENT_BRIDGE_APPROVAL_POLICY?: "untrusted" | "on-request" | "never";
 
   // Secrets (server-only)
   DEEPGRAM_API_KEY: string;

@@ -24,6 +24,18 @@ export type LLMConfig =
       baseUrl: string;
       apiKey: string;
       model: string;
+    }
+  | {
+      /**
+       * Routes "LLM" calls to the local-bridge daemon over the browser.
+       * No keys live in the worker — auth is `codex login` / `claude login`
+       * on the user's Mac.
+       */
+      provider: "remote-agent";
+      executor: "codex" | "claude";
+      defaultCwd: string;
+      sandbox: "read-only" | "workspace-write" | "danger-full-access";
+      approvalPolicy: "untrusted" | "on-request" | "never";
     };
 
 export type TTSConfig =

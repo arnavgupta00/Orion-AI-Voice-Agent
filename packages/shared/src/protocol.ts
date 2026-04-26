@@ -12,7 +12,12 @@ export type ClientEvent =
   | { type: "tool.confirm"; toolCallId: string; approved: boolean }
   | { type: "session.end" }
   | { type: "ping"; t: number }
-  | { type: "debug.say"; text: string }; // dev: drive a turn without speaking
+  | { type: "debug.say"; text: string } // dev: drive a turn without speaking
+  // Codex/Claude bridge — relayed by the browser between the worker and
+  // the local daemon (apps/local-bridge). The worker treats the daemon's
+  // events as if they were its own LLM stream.
+  | { type: "bridge.event"; requestId: string; event: BridgeExecutorEvent }
+  | { type: "bridge.status"; connected: boolean; reason?: string };
 
 export type ServerEvent =
   | { type: "session.ready"; sessionId: string; meetingId: string; rtkAuthToken: string }
@@ -30,7 +35,21 @@ export type ServerEvent =
   | { type: "tool.result"; id: string; result: unknown }
   | { type: "session.ended"; reason: string }
   | { type: "error"; error: string }
-  | { type: "pong"; t: number };
+  | { type: "pong"; t: number }
+  // Codex/Claude bridge — emitted by the worker when its LLM is the
+  // RemoteAgentLLMProvider. The browser relays these to the daemon.
+  | {
+      type: "bridge.request";
+      requestId: string;
+      executor: "codex" | "claude";
+      prompt: string;
+      threadId?: string;
+      cwd: string;
+      sandbox: "read-only" | "workspace-write" | "danger-full-access";
+      approvalPolicy: "untrusted" | "on-request" | "never";
+      systemPrompt?: string;
+    }
+  | { type: "bridge.cancel"; requestId: string };
 
 export type AgentState =
   | "idle"
@@ -44,3 +63,20 @@ export type AgentState =
   | "error";
 
 export type QualityPreset = "dev" | "balanced" | "premium" | "ultra";
+
+/**
+ * Mirror of `apps/local-bridge/src/protocol.ts` ExecutorEvent. Kept as a
+ * structural type here so the worker and web don't need to import the
+ * daemon package.
+ */
+export type BridgeExecutorEvent =
+  | { kind: "started"; threadId: string }
+  | { kind: "text_delta"; text: string }
+  | { kind: "reasoning"; text: string }
+  | { kind: "tool_started"; tool: string; detail?: string }
+  | { kind: "tool_output"; tool: string; output: string; exitCode?: number }
+  | { kind: "file_change"; path: string; change: "create" | "modify" | "delete" }
+  | { kind: "approval_request"; description: string; id: string }
+  | { kind: "final"; text: string }
+  | { kind: "error"; error: string }
+  | { kind: "done" };
