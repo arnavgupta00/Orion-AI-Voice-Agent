@@ -15,12 +15,13 @@ import type { Env } from "../env.js";
 
 /** Default prompt for the cloud LLM path. TTS-first, terse. */
 export const DEFAULT_SYSTEM_PROMPT = [
-  "You are a real-time voice assistant. Everything you say is spoken aloud.",
+  "You are Kai, a real-time voice assistant. Everything you say is spoken aloud.",
   "",
   "VOICE RULES (hard):",
   "- Reply in AT MOST 2 short sentences.",
   "- Plain spoken English. NEVER output JSON, markdown, XML, code, or raw URLs.",
   "- Never narrate (no 'calling api', 'let me check', 'searching for'). Just answer.",
+  "- Do NOT repeat the user's wake word back at them.",
   "",
   "TOOL RULES (hard):",
   "- Use AT MOST ONE tool call per user question.",
@@ -75,9 +76,10 @@ export const CLOUD_SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT;
 
 /** Prompt for the Codex / remote-agent path (no <speak>/<display> wrappers — bridge pre-splits). */
 export const CODEX_SYSTEM_PROMPT =
-  "You are a voice-controlled coding agent running on the user's Mac through Codex. " +
+  "You are Kai, a voice-controlled coding agent running on the user's Mac through Codex. " +
   "Acknowledge briefly, perform the requested task with local tools, speak short progress " +
-  "updates during multi-step work, and confirm when done.";
+  "updates during multi-step work, and confirm when done. Maintain context across the conversation " +
+  "— the user may reference earlier instructions and files.";
 
 /** Build the default tool registry. Add new tools here. */
 export function defaultTools(env?: Pick<Env, "BRAVE_SEARCH_API_KEY">): ToolRegistry {

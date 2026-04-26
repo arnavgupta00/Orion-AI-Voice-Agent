@@ -171,8 +171,8 @@ export default function AgentPanel() {
         <VoiceSphere />
       </div>
 
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 px-4 pt-4 sm:px-6">
-        <div className="pointer-events-auto mx-auto flex max-w-6xl items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#05080f]/45 px-3 py-2 shadow-[0_12px_40px_rgba(0,0,0,.25)] backdrop-blur-sm">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-4 pt-4 sm:px-6">
+        <div className="pointer-events-auto flex w-fit max-w-6xl items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#05080f]/45 px-3 py-2 shadow-[0_12px_40px_rgba(0,0,0,.25)] backdrop-blur-sm transition-[width] duration-300">
           {/* Left: title + horizontally-sliding controls */}
           <div className="flex min-w-0 items-center gap-3 overflow-hidden">
             <span className="shrink-0 text-xs uppercase tracking-[0.3em] text-white/50">Voice Agent</span>

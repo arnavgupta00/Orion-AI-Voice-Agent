@@ -221,6 +221,7 @@ export class VoiceSessionDO {
       llm,
       tts,
       tools: defaultTools(this.env),
+      executorMode,
       emit: (ev) => this.send(ev),
       // Forward server-side TTS audio. When SFU is active, frame + send
       // through the SFU ingest WS so the browser hears it as a real

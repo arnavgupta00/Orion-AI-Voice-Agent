@@ -72,8 +72,8 @@ export class RemoteAgentLLMProvider implements LLMProvider {
     signal: AbortSignal;
   }): AsyncIterable<LLMStreamEvent> {
     // The Codex/Claude SDK manages its own conversation state inside the
-    // thread, so we only forward the *latest* user turn as the prompt.
-    // System prompt is sent once per request as a separate field.
+    // thread, but for resilience we also forward a brief recent-history
+    // block so context survives even if the daemon restarts the thread.
     const lastUser = [...params.messages].reverse().find((m) => m.role === "user");
     if (!lastUser || !lastUser.content.trim()) {
       yield { type: "error", error: "no user message to forward to bridge" };
@@ -81,6 +81,23 @@ export class RemoteAgentLLMProvider implements LLMProvider {
       return;
     }
     const systemPrompt = params.messages.find((m) => m.role === "system")?.content;
+
+    // Build a compact history block from the last ~10 non-system messages
+    // (excluding the latest user turn, which becomes the primary `prompt`).
+    const nonSystem = params.messages.filter((m) => m.role !== "system" && m.role !== "tool");
+    const lastUserIdx = nonSystem.lastIndexOf(lastUser);
+    const historySlice = nonSystem.slice(Math.max(0, lastUserIdx - 10), lastUserIdx);
+    const historyBlock = historySlice
+      .map((m) => {
+        const tag = m.role === "user" ? "User" : "Assistant";
+        const body = m.content.trim();
+        return body ? `${tag}: ${body}` : "";
+      })
+      .filter((l) => l.length > 0)
+      .join("\n");
+    const prompt = historyBlock
+      ? `Recent conversation (for context):\n${historyBlock}\n\nUser: ${lastUser.content}`
+      : lastUser.content;
 
     const requestId = `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const sub = this.opts.subscribe(requestId);
@@ -92,7 +109,7 @@ export class RemoteAgentLLMProvider implements LLMProvider {
       type: "bridge.request",
       requestId,
       executor: this.opts.executor,
-      prompt: lastUser.content,
+      prompt,
       ...(this.threadId ? { threadId: this.threadId } : {}),
       cwd,
       sandbox: this.opts.sandbox,

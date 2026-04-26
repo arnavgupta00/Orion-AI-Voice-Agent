@@ -35,10 +35,19 @@ export interface BrainDeps {
   /** Tear down the call. Wired by the DO. Called by `end_session` tool or the
    *  goodbye-detection backstop after the farewell finishes speaking. */
   endSession?: (reason?: string) => Promise<void> | void;
+  /** Affects post-utterance debounce: codex needs more pause to avoid mid-sentence triggers. */
+  executorMode?: "llm" | "codex" | "claude";
 }
 
 /** Phrases that always end the call, no matter what the LLM decides to do. */
 const GOODBYE_RE = /\b(good ?bye|bye(?: ?bye)?|hang ?up|end (?:the )?(?:call|session)|stop the call|that'?s all|we(?:'re| are) done|i'?m done|talk to you later|see ?ya|catch you later)\b/i;
+
+/** Wake word — the agent only reacts to utterances that contain it OR
+ *  that arrive within {@link GRACE_WINDOW_MS} after its previous reply. */
+const AGENT_NAME = "Kai";
+const WAKE_RE = /\b(?:hey\s+|okay\s+|ok\s+)?kai\b[\s,.!?-]*/i;
+/** How long after the agent's last response the user can speak freely without re-saying the name. */
+const GRACE_WINDOW_MS = 15_000;
 
 export class Brain {
   readonly stt: SttPlugin;
@@ -51,6 +60,10 @@ export class Brain {
   private turnId = 0;
   /** Set when goodbye phrase detected; runtime ends call after current TTS drains. */
   private pendingHangup: string | null = null;
+  /** Until this timestamp the user can speak without re-saying the wake word. */
+  private awakeUntil = 0;
+  /** Pending debounced turn — cancellable if user keeps talking. */
+  private pendingTurn: { text: string; timer: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(private deps: BrainDeps) {
     this.transcript = new TranscriptBuffer(deps.systemPrompt);
@@ -79,7 +92,7 @@ export class Brain {
     this.stt.onAcceptedFinal(({ text }) => {
       deps.emit({ type: "transcript.final", text });
       if (GOODBYE_RE.test(text)) this.pendingHangup = "user said goodbye";
-      void this.runTurn(text).catch((e) => deps.emit({ type: "error", error: String(e) }));
+      this.handleAcceptedFinal(text);
     });
     this.stt.onError(({ error }) => deps.emit({ type: "error", error }));
 
@@ -121,7 +134,66 @@ export class Brain {
   /** Test hook: simulate a final transcript without microphone input. */
   debugInjectFinal(text: string): void {
     if (GOODBYE_RE.test(text)) this.pendingHangup = "user said goodbye";
+    // Bypass wake-word + debounce for debug — always run immediately.
+    this.awakeUntil = Date.now() + GRACE_WINDOW_MS;
     void this.runTurn(text);
+  }
+
+  // ── wake word + debounce ──────────────────────────────────────────────────
+
+  /**
+   * Decide whether an accepted-final transcript should trigger the LLM.
+   * Rules:
+   *   • If text contains the wake word → trigger (strip wake word from prompt).
+   *     If the agent is currently speaking/thinking, that's an explicit interrupt.
+   *   • Else if we're inside the grace window after the agent's last reply → trigger.
+   *   • Else → ignore the utterance (UI still shows the transcript).
+   * After deciding to trigger, debounce briefly so a brief pause doesn't fire
+   * before the user finishes their thought. Codex gets a longer debounce.
+   */
+  private handleAcceptedFinal(text: string): void {
+    const hasWake = WAKE_RE.test(text);
+    const inGrace = Date.now() < this.awakeUntil;
+    const isBusy = this._state === "speaking" || this._state === "thinking";
+
+    let prompt = text;
+    if (hasWake) {
+      // Strip every instance of the wake word + adjacent punctuation.
+      prompt = text.replace(new RegExp(WAKE_RE.source, "gi"), "").trim();
+    }
+
+    if (!hasWake && isBusy) {
+      // Agent is mid-response and user didn't say the name — ignore.
+      return;
+    }
+    if (!hasWake && !inGrace) {
+      // Outside grace window and no wake word — user wasn't talking to the agent.
+      return;
+    }
+
+    // If the wake word was the entire utterance, treat it as a greeting.
+    if (!prompt) prompt = "Hi.";
+
+    if (hasWake && isBusy) {
+      // Explicit interrupt with new instruction.
+      this.userInterrupt();
+    }
+
+    // Coalesce rapid utterances: cancel any pending debounced run.
+    if (this.pendingTurn) {
+      clearTimeout(this.pendingTurn.timer);
+      // Concatenate so we don't lose what was already queued.
+      prompt = `${this.pendingTurn.text} ${prompt}`.trim();
+    }
+
+    const debounceMs = this.deps.executorMode === "codex" ? 1800 : 800;
+    const timer = setTimeout(() => {
+      this.pendingTurn = null;
+      void this.runTurn(prompt).catch((e) =>
+        this.deps.emit({ type: "error", error: String(e) }),
+      );
+    }, debounceMs);
+    this.pendingTurn = { text: prompt, timer };
   }
 
   // ── turn loop ──────────────────────────────────────────────────────────────
@@ -310,7 +382,11 @@ export class Brain {
     await ttsTask;
     offFirst();
 
-    if (!ctrl.signal.aborted) this.setState("listening");
+    if (!ctrl.signal.aborted) {
+      this.setState("listening");
+      // Open the grace window: user can keep talking without re-saying the wake word.
+      this.awakeUntil = Date.now() + GRACE_WINDOW_MS;
+    }
 
     console.log("[trace]", JSON.stringify({
       sessionId: this.deps.sessionId, turnId,
