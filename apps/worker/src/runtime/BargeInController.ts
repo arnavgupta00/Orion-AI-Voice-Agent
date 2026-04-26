@@ -12,6 +12,7 @@ import type { TurnStateMachine } from "./TurnStateMachine.js";
 
 export class BargeInController {
   private current: AbortController | null = null;
+  private interruptListeners = new Set<() => void>();
 
   constructor(private fsm: TurnStateMachine) {}
 
@@ -27,5 +28,14 @@ export class BargeInController {
     this.current = null;
     this.fsm.transition("interrupted");
     this.fsm.transition("listening");
+    for (const cb of this.interruptListeners) {
+      try { cb(); } catch (e) { console.error("[BargeIn] listener threw:", e); }
+    }
+  }
+
+  /** Subscribe to user-interrupt events (e.g. to call tts.stop()). */
+  onInterrupt(cb: () => void): () => void {
+    this.interruptListeners.add(cb);
+    return () => this.interruptListeners.delete(cb);
   }
 }

@@ -1,44 +1,130 @@
-# Stage 1 — Speech to Text  🔒 LOCKED
+# STT Plugin
 
-> **Do not modify files in this folder unless changing the STT vendor itself.**
-> This stage is stable and the rest of the pipeline depends on its event contract.
+`SttPlugin` is the **public speech-to-text API** the voice agent uses. It wraps any
+`STTProvider` (Deepgram, Mock, or your own) with:
 
-## Responsibility
+- typed event subscriptions (`onPartial`, `onFinal`, `onAcceptedFinal`, …)
+- pluggable filters that decide which finals are "real" enough to react to
+- a barge-in detector you can tune at runtime
+- lifecycle controls (`start/stop/pause/resume/restart/destroy`)
+- runtime stats
 
-Convert raw mic PCM (16 kHz, 16-bit, mono) into a stream of transcript events.
+The underlying `STTProvider` is **transport only**. Treat it as locked vendor glue —
+do all your tuning at the plugin level.
+
+---
+
+## Quick start
+
+```ts
+import { SttPlugin } from "./SttPlugin.js";
+import { DeepgramSTTProvider } from "./DeepgramSTTProvider.js";
+
+const stt = new SttPlugin({
+  provider: new DeepgramSTTProvider(env.DEEPGRAM_API_KEY, {
+    model: "nova-3",
+    language: "en-US",
+    sampleRate: 16000,
+  }),
+  minFinalChars: 2,             // drop one-letter finals
+  dedupeConsecutiveFinals: true,
+  bargeInThreshold: { words: 2, chars: 6 },
+});
+
+stt.onAcceptedFinal(({ text }) => {
+  console.log("user said:", text);
+  // …feed into LLM
+});
+stt.onPartial(({ text }) => updateUI(text));
+stt.onError(({ error }) => console.error(error));
+
+await stt.start();
+// inside your audio handler:
+await stt.feed(arrayBufferChunk);
+```
+
+---
+
+## Constructor options
+
+| Option | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `provider` | `STTProvider` | required | Vendor adapter (Deepgram/Mock/…). |
+| `minFinalChars` | `number` | `0` | Reject finals whose trimmed text is shorter. |
+| `minFinalWords` | `number` | `0` | Same, by word count. |
+| `dedupeConsecutiveFinals` | `boolean` | `true` | Drop a final identical to the previous one. |
+| `bargeInThreshold` | `{ words?: number; chars?: number }` | `{ words: 2, chars: 6 }` | Used by `isBargeInWorthy()`. |
+| `filters` | `FinalFilter[]` | `[]` | Custom predicates run on each final. |
+
+---
+
+## Lifecycle
+
+| Method | Description |
+| --- | --- |
+| `start()` | Connect provider; transition to running. |
+| `stop()` | Close provider; emit `stopped`. |
+| `pause()` | Drop incoming audio without disconnecting. |
+| `resume()` | Resume forwarding audio. |
+| `restart()` | `stop()` + `start()`. |
+| `destroy()` | `stop()` + remove all listeners. |
+| `feed(chunk)` | Push an `ArrayBuffer` of PCM into the provider. |
+| `flush()` | Vendor flush hint (e.g. Deepgram `Finalize`). |
+
+## Subscriptions
+
+Both `on(event, cb)` and the convenience helpers return an **unsubscribe function**.
+
+```ts
+const off = stt.onAcceptedFinal((p) => …);
+off();
+```
+
+| Helper | Event | Payload |
+| --- | --- | --- |
+| `onPartial` | `partial` | `{ text }` |
+| `onFinal` | `final` | `{ text }` (raw, pre-filter) |
+| `onAcceptedFinal` | `acceptedFinal` | `{ text }` (passed all filters) |
+| `onRejectedFinal` | `rejectedFinal` | `{ text, reason }` |
+| `onSpeechStart` | `speechStart` | `{}` |
+| `onUtteranceEnd` | `utteranceEnd` | `{}` |
+| `onError` | `error` | `{ error }` |
+| — | `started` / `stopped` / `paused` / `resumed` | `{}` |
+| — | `activity` | `{ kind: "audio" \| "event" }` |
+
+## Filters & barge-in
+
+```ts
+stt.setMinFinalChars(3);
+stt.setMinFinalWords(1);
+stt.setDedupe(true);
+stt.setBargeInThreshold({ words: 2, chars: 8 });
+
+stt.addFilter((text) => /^(uh|um|hmm)\.?$/i.test(text)
+  ? { ok: false, reason: "filler" }
+  : { ok: true });
+
+stt.clearFilters();
+
+if (stt.isBargeInWorthy(partialText)) bargeIn();
+```
+
+## Inspection
+
+| Method | Returns |
+| --- | --- |
+| `isRunning()` / `isPaused()` | `boolean` |
+| `getLastFinal()` | last accepted final text (or `null`) |
+| `getStats()` | `{ partials, finals, accepted, rejected, errors, lastEventAt, lastAudioAt }` |
+| `providerName` | the wrapped vendor's `name` |
+
+---
 
 ## Files
 
-| File                       | Purpose                                                          |
-| -------------------------- | ---------------------------------------------------------------- |
-| `STTProvider.ts`           | Interface every STT adapter must implement                       |
-| `DeepgramSTTProvider.ts`   | Production: Deepgram `nova-3` over WSS, interim + final results  |
-| `MockSTTProvider.ts`       | Dev/tests: emits canned transcripts                              |
-
-## Event contract (what downstream consumes)
-
-```ts
-type STTEvent =
-  | { type: "speech_started" }                       // VAD energy onset (advisory only)
-  | { type: "partial";   text: string; words: number }
-  | { type: "final";     text: string }
-  | { type: "utterance_end" }                        // endpointing fired
-  | { type: "error";     error: string };
-```
-
-## Tuning surface (safe to change)
-
-These are runtime params on `DeepgramSTTProvider`, not code structure:
-
-- `endpointing` (ms of silence → final). Default **300**.
-- `utterance_end_ms` (hard cap). Default **1200**.
-- `filler_words: false` so "um/uh" don't trigger barge-in.
-
-## Why locked
-
-- Barge-in (in `runtime/BargeInController.ts`) gates on partial transcripts.
-- `TurnStateMachine` consumes `final` + `utterance_end`.
-- `VoiceAgentRuntime.handleSTT` switches on the exact event names above.
-
-If you change event names, shapes, or timing semantics here, the whole turn-taking
-FSM must be retested.
+| File | Role | Edit? |
+| --- | --- | --- |
+| `SttPlugin.ts` | Public API. Tune defaults / add helpers here. | yes |
+| `STTProvider.ts` | Vendor-neutral transport interface. | rarely |
+| `DeepgramSTTProvider.ts` | Deepgram WSS adapter. | only for vendor params |
+| `MockSTTProvider.ts` | Test stub. | yes |
