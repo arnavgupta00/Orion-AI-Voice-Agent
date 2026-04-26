@@ -5,6 +5,7 @@
  * Audio itself flows over WebRTC (RealtimeKit meeting) — these events
  * carry control + transcript + state only.
  */
+import type { ReasoningEffort } from "./schemas.js";
 
 export type ClientEvent =
   | { type: "session.start"; preset?: QualityPreset }
@@ -36,6 +37,25 @@ export type ServerEvent =
   | { type: "session.ended"; reason: string }
   | { type: "error"; error: string }
   | { type: "pong"; t: number }
+  /** Rich markdown panel for the current assistant turn (separate from TTS speech). */
+  | { type: "agent.display"; markdown: string }
+  /** Live activity stream for the side panel (tool calls, file changes, reasoning). */
+  | {
+      type: "agent.activity";
+      activity:
+        | {
+            kind: "tool";
+            tool: string;
+            status: "started" | "completed" | "failed";
+            detail?: string;
+            output?: string;
+            exitCode?: number;
+            ts: number;
+          }
+        | { kind: "file"; path: string; change: "create" | "modify" | "delete"; ts: number }
+        | { kind: "reasoning"; text: string; ts: number }
+        | { kind: "thinking"; ts: number };
+    }
   // Codex/Claude bridge — emitted by the worker when its LLM is the
   // RemoteAgentLLMProvider. The browser relays these to the daemon.
   | {
@@ -48,6 +68,8 @@ export type ServerEvent =
       sandbox: "read-only" | "workspace-write" | "danger-full-access";
       approvalPolicy: "untrusted" | "on-request" | "never";
       systemPrompt?: string;
+      model?: string;
+      reasoningEffort?: ReasoningEffort;
     }
   | { type: "bridge.cancel"; requestId: string };
 
@@ -78,5 +100,7 @@ export type BridgeExecutorEvent =
   | { kind: "file_change"; path: string; change: "create" | "modify" | "delete" }
   | { kind: "approval_request"; description: string; id: string }
   | { kind: "final"; text: string }
+  /** Rich markdown panel content (separate channel from spoken text). */
+  | { kind: "display"; markdown: string }
   | { kind: "error"; error: string }
   | { kind: "done" };

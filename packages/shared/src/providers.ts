@@ -1,4 +1,5 @@
 import type { QualityPreset } from "./protocol.js";
+import type { ReasoningEffort } from "./schemas.js";
 
 /**
  * Provider-routing config. Resolved server-side from env + preset; never sent
@@ -18,12 +19,13 @@ export type STTConfig =
 
 export type LLMConfig =
   | { provider: "mock" }
-  | { provider: "workers-ai"; model: string }
+  | { provider: "workers-ai"; model: string; reasoningEffort?: ReasoningEffort }
   | {
       provider: "openai-compatible";
       baseUrl: string;
       apiKey: string;
       model: string;
+      reasoningEffort?: ReasoningEffort;
     }
   | {
       /**
@@ -36,6 +38,8 @@ export type LLMConfig =
       defaultCwd: string;
       sandbox: "read-only" | "workspace-write" | "danger-full-access";
       approvalPolicy: "untrusted" | "on-request" | "never";
+      model?: string;
+      reasoningEffort?: ReasoningEffort;
     };
 
 export type TTSConfig =

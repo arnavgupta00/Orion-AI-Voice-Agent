@@ -40,13 +40,14 @@ export class DeepgramSTTProvider implements STTProvider {
       smart_format: "true",
       punctuate: "true",
       vad_events: "true",
-      // Require ~300ms of trailing silence before declaring end-of-turn.
-      // Higher = less aggressive VAD = fewer spurious interruptions.
-      endpointing: "300",
-      utterance_end_ms: "1200",
-      // Filler-word filtering — drop "um", "uh" etc so they never bubble
-      // up as a barge-in-worthy partial.
+      // Tighter end-of-turn detection: ~200ms of trailing silence.
+      // Lower = snappier turn-taking; we accept slightly more false EOT.
+      endpointing: "200",
+      utterance_end_ms: "1000",
+      // Drop "um"/"uh" so they never trigger barge-in.
       filler_words: "false",
+      // Improve accuracy on technical/code-related vocabulary.
+      numerals: "true",
     });
     const url = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
 

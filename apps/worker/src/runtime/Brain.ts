@@ -14,12 +14,14 @@
  * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 import type { AgentState, ServerEvent } from "@voice-agent/shared";
 import type { STTProvider } from "../providers/stt/STTProvider.js";
-import type { LLMProvider } from "../providers/llm/LLMProvider.js";
+import type { LLMProvider, LLMToolCall } from "../providers/llm/LLMProvider.js";
 import type { TTSProvider } from "../providers/tts/TTSProvider.js";
 import type { ToolRegistry } from "../tools/ToolRegistry.js";
 import { SttPlugin } from "../providers/stt/SttPlugin.js";
 import { TtsPlugin } from "../providers/tts/TtsPlugin.js";
 import { TranscriptBuffer } from "./TranscriptBuffer.js";
+import { VoiceStreamSplitter } from "./VoiceStreamSplitter.js";
+import { stripMarkdownForSpeech } from "@voice-agent/shared";
 
 export interface BrainDeps {
   sessionId: string;
@@ -136,11 +138,16 @@ export class Brain {
     this.currentTurn?.abort();
     this.currentTurn = ctrl;
 
-    const planner = new SentencePlanner();
-    let assembled = "";
-    let toolCalls = 0;
+    // Splitter is only used for the legacy `<speak>/<display>` prompt path
+    // (older Codex/remote-agent flows). New cloud LLM prompt is single-channel
+    // — text deltas go straight to TTS.
+    const useSplitter = false;
 
-    // Bridge LLM deltas into a backpressured async stream of speakable chunks.
+    // (no inline parser — AI SDK provider emits native tool_call events)
+
+    // Speech pipeline — TTS task spans the whole turn (multiple LLM
+    // iterations push into the same queue).
+    const planner = new SentencePlanner();
     const queue: string[] = [];
     let done = false;
     let waker: (() => void) | null = null;
@@ -152,29 +159,145 @@ export class Brain {
         await new Promise<void>((r) => (waker = r));
       }
     })();
+    const enqueueSpeak = (text: string): void => {
+      const clean = stripMarkdownForSpeech(text);
+      if (!clean) return;
+      // Drop deltas that look like leaked JSON tool-call args (e.g.
+      // `{"reason":"user said goodbye"}`). Open-weight models sometimes
+      // emit the tool's argument object as text. We never want to speak
+      // raw JSON.
+      if (/^\s*[{[]/.test(clean) || /^\s*"\w+"\s*:/.test(clean)) return;
+      this.deps.emit({ type: "agent.text.delta", text: clean });
+      const c = planner.push(clean);
+      if (c) { queue.push(c + " "); wake(); }
+    };
 
     this.setState("speaking");
     let firstAudioAt: number | undefined;
     const offFirst = this.tts.onAudioStart(() => { firstAudioAt ??= Date.now(); });
     const ttsTask = this.tts.speakStream(textStream).catch(() => {/* cancelled */});
 
+    const MAX_ITERATIONS = 2;
+    let iteration = 0;
+    let totalToolCalls = 0;
+    let lastError: string | null = null;
+    /** Circuit breaker — if the model repeats the same tool call, bail. */
+    let lastToolKey: string | null = null;
+    /** Total speakable chars produced across all iterations. */
+    let totalSpokenChars = 0;
+
     try {
-      for await (const ev of this.deps.llm.streamResponse({
-        messages: this.transcript.messages(),
-        tools: this.deps.tools.list(),
-        signal: ctrl.signal,
-      })) {
-        if (ctrl.signal.aborted) break;
-        if (ev.type === "text_delta") {
-          assembled += ev.text;
-          this.deps.emit({ type: "agent.text.delta", text: ev.text });
-          const chunk = planner.push(ev.text);
-          if (chunk) { queue.push(chunk + " "); wake(); }
-        } else if (ev.type === "tool_call") {
-          toolCalls++;
-          await this.handleToolCall(ev.id, ev.name, ev.arguments);
-        } else if (ev.type === "error") {
-          this.deps.emit({ type: "error", error: ev.error });
+      while (iteration < MAX_ITERATIONS && !ctrl.signal.aborted) {
+        iteration++;
+        const splitter = useSplitter ? new VoiceStreamSplitter() : null;
+
+        // Per-iteration accumulators.
+        let assistantText = "";          // raw text the model produced
+        let displayMarkdown = "";        // <display> block content (legacy)
+        const pendingCalls: Array<{ id: string; name: string; arguments: unknown }> = [];
+
+        const handleTextChunk = (text: string): void => {
+          if (!text) return;
+          assistantText += text;
+          totalSpokenChars += text.length;
+          if (splitter) {
+            const speakChunk = splitter.push(text);
+            if (speakChunk) enqueueSpeak(speakChunk);
+          } else {
+            enqueueSpeak(text);
+          }
+        };
+
+        try {
+          for await (const ev of this.deps.llm.streamResponse({
+            messages: this.transcript.messages(),
+            tools: this.deps.tools.list(),
+            signal: ctrl.signal,
+          })) {
+            if (ctrl.signal.aborted) break;
+            if (ev.type === "text_delta") {
+              handleTextChunk(ev.text);
+            } else if (ev.type === "tool_call") {
+              pendingCalls.push({ id: ev.id, name: ev.name, arguments: ev.arguments });
+            } else if (ev.type === "error") {
+              lastError = ev.error;
+              this.deps.emit({ type: "error", error: ev.error });
+            }
+          }
+        } finally {
+          if (splitter) {
+            const { speakRest, display } = splitter.flush();
+            if (speakRest) enqueueSpeak(speakRest);
+            if (display) displayMarkdown = display;
+          }
+        }
+
+        // Emit display panel once per iteration if we have one (legacy).
+        if (displayMarkdown) {
+          this.deps.emit({ type: "agent.display", markdown: displayMarkdown });
+        }
+
+        // Persist this iteration's assistant turn (text + any tool calls).
+        const llmToolCalls: LLMToolCall[] = pendingCalls.map((c) => ({
+          id: c.id,
+          name: c.name,
+          arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments ?? {}),
+        }));
+        this.transcript.appendAssistantWithToolCalls(assistantText, llmToolCalls);
+
+        // No tool calls → final answer reached, exit loop.
+        if (pendingCalls.length === 0) break;
+
+        // Circuit breaker: if all calls in this iteration are identical to
+        // the previous iteration's calls, stop the loop instead of looping.
+        const thisKey = pendingCalls
+          .map((c) => `${c.name}:${JSON.stringify(c.arguments ?? {})}`)
+          .sort()
+          .join("|");
+        if (lastToolKey === thisKey) {
+          lastError = "repeated identical tool call — aborting loop";
+          this.deps.emit({ type: "error", error: lastError });
+          break;
+        }
+        lastToolKey = thisKey;
+
+        // Execute tool calls sequentially, recording each result.
+        totalToolCalls += pendingCalls.length;
+        for (const call of pendingCalls) {
+          if (ctrl.signal.aborted) break;
+          await this.executeAndRecordTool(call.id, call.name, call.arguments);
+        }
+      }
+
+      // Forced-synthesis fallback: tools ran but model never spoke.
+      // Do one more LLM call with NO tools and a strong "answer now"
+      // instruction so the user always gets a spoken reply.
+      if (totalToolCalls > 0 && totalSpokenChars === 0 && !ctrl.signal.aborted) {
+        this.transcript.appendUser(
+          "Now reply to the original question in ONE short spoken sentence using the tool results above. Plain English only — no JSON, no URLs, no markdown.",
+        );
+        let synthText = "";
+        try {
+          for await (const ev of this.deps.llm.streamResponse({
+            messages: this.transcript.messages(),
+            tools: [], // no tools — force a text answer
+            signal: ctrl.signal,
+          })) {
+            if (ctrl.signal.aborted) break;
+            if (ev.type === "text_delta") {
+              synthText += ev.text;
+              enqueueSpeak(ev.text);
+            } else if (ev.type === "error") {
+              lastError = ev.error;
+            }
+          }
+        } catch (e) {
+          lastError = String(e);
+        }
+        if (synthText) {
+          this.transcript.appendAssistantWithToolCalls(synthText, []);
+        } else {
+          enqueueSpeak("I couldn't find a clear answer for that.");
         }
       }
     } finally {
@@ -186,7 +309,6 @@ export class Brain {
 
     await ttsTask;
     offFirst();
-    this.transcript.appendAssistant(assembled);
 
     if (!ctrl.signal.aborted) this.setState("listening");
 
@@ -194,7 +316,7 @@ export class Brain {
       sessionId: this.deps.sessionId, turnId,
       timings: { llmStartedAt, firstAudioAt, doneAt: Date.now() },
       providers: { stt: this.stt.providerName, llm: this.deps.llm.name, tts: this.tts.providerName },
-      quality: { interrupted: ctrl.signal.aborted, toolCalls },
+      quality: { interrupted: ctrl.signal.aborted, toolCalls: totalToolCalls, iterations: iteration, error: lastError },
     }));
 
     // Goodbye backstop: if user said goodbye, end the call after the
@@ -207,14 +329,38 @@ export class Brain {
     }
   }
 
-  private async handleToolCall(id: string, name: string, args: unknown): Promise<void> {
+  /**
+   * Execute a tool and append its result to the transcript so the next LLM
+   * iteration can read it. Emits tool.call / tool.result events for the UI.
+   */
+  private async executeAndRecordTool(id: string, name: string, args: unknown): Promise<void> {
     const tool = this.deps.tools.get(name);
     if (!tool) {
-      this.transcript.appendToolResult(id, { error: `Unknown tool ${name}` });
+      this.deps.emit({ type: "tool.call", id, name, arguments: args, requiresConfirmation: false });
+      const err = { error: `Unknown tool ${name}` };
+      this.transcript.appendToolResult(id, err);
+      this.deps.emit({ type: "tool.result", id, result: err });
+      this.deps.emit({
+        type: "agent.activity",
+        activity: { kind: "tool", tool: name, status: "failed", detail: "unknown tool", ts: Date.now() },
+      });
       return;
     }
+    this.deps.emit({ type: "tool.call", id, name, arguments: args, requiresConfirmation: false });
+    this.deps.emit({
+      type: "agent.activity",
+      activity: { kind: "tool", tool: name, status: "started", detail: summarizeArgs(args), ts: Date.now() },
+    });
     if (tool.definition.requiresConfirmation) {
-      this.deps.emit({ type: "tool.call", id, name, arguments: args, requiresConfirmation: true });
+      // Confirmation flow not yet wired — auto-decline and record so the
+      // model can react instead of hanging the loop.
+      const declined = { error: `Tool ${name} requires user confirmation (not implemented)` };
+      this.transcript.appendToolResult(id, declined);
+      this.deps.emit({ type: "tool.result", id, result: declined });
+      this.deps.emit({
+        type: "agent.activity",
+        activity: { kind: "tool", tool: name, status: "failed", detail: "requires confirmation", ts: Date.now() },
+      });
       return;
     }
     try {
@@ -229,8 +375,18 @@ export class Brain {
       });
       this.transcript.appendToolResult(id, result);
       this.deps.emit({ type: "tool.result", id, result });
+      this.deps.emit({
+        type: "agent.activity",
+        activity: { kind: "tool", tool: name, status: "completed", output: summarizeResult(result), ts: Date.now() },
+      });
     } catch (err) {
-      this.transcript.appendToolResult(id, { error: String(err) });
+      const errResult = { error: String(err) };
+      this.transcript.appendToolResult(id, errResult);
+      this.deps.emit({ type: "tool.result", id, result: errResult });
+      this.deps.emit({
+        type: "agent.activity",
+        activity: { kind: "tool", tool: name, status: "failed", detail: String(err), ts: Date.now() },
+      });
     }
   }
 
@@ -289,5 +445,38 @@ class SentencePlanner {
     this.buf = this.buf.slice(advance);
     this.flushedFirst = true;
     return chunk;
+  }
+}
+
+// ── activity helpers ────────────────────────────────────────────────────────
+function summarizeArgs(args: unknown): string {
+  try {
+    const obj = typeof args === "string" ? JSON.parse(args) : args;
+    if (obj && typeof obj === "object") {
+      const o = obj as Record<string, unknown>;
+      if (typeof o.url === "string") {
+        const method = typeof o.method === "string" ? o.method : "GET";
+        return `${method} ${o.url}`;
+      }
+      const json = JSON.stringify(o);
+      return json.length > 120 ? json.slice(0, 117) + "..." : json;
+    }
+  } catch { /* fall through */ }
+  const s = String(args ?? "");
+  return s.length > 120 ? s.slice(0, 117) + "..." : s;
+}
+
+function summarizeResult(result: unknown): string {
+  try {
+    if (result && typeof result === "object") {
+      const r = result as Record<string, unknown>;
+      if (typeof r.status === "number" && typeof r.url === "string") {
+        return `${r.status} · ${r.url}`;
+      }
+    }
+    const s = typeof result === "string" ? result : JSON.stringify(result);
+    return s.length > 200 ? s.slice(0, 197) + "..." : s;
+  } catch {
+    return String(result);
   }
 }

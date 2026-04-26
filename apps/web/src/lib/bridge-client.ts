@@ -37,6 +37,8 @@ interface DaemonRequest {
   sandbox: "read-only" | "workspace-write" | "danger-full-access";
   approvalPolicy: "untrusted" | "on-request" | "never";
   systemPrompt?: string;
+  model?: string;
+  reasoningEffort?: "auto" | "minimal" | "low" | "medium" | "high" | "extra-high";
 }
 
 export class BridgeClient {
@@ -50,6 +52,15 @@ export class BridgeClient {
   private heartbeatTimer: number | null = null;
   /** Pending `bridge.request` queued before the WS is connected. */
   private outbox: string[] = [];
+  /** Pending file-read RPCs awaiting a response from the daemon. */
+  private fileReadWaiters = new Map<
+    string,
+    {
+      resolve: (v: { path: string; content: string; bytes: number; truncated: boolean }) => void;
+      reject: (e: Error) => void;
+      timeout: number;
+    }
+  >();
 
   constructor(
     opts: { url?: string; token: string },
@@ -118,6 +129,36 @@ export class BridgeClient {
     this.sendOrQueue(msg);
   }
 
+  /**
+   * Read a file from the user's machine via the daemon. Returns null on
+   * failure (the daemon also surfaces the error string for callers that
+   * need diagnostics — see the typed Promise reject).
+   */
+  readFile(path: string, opts?: { maxBytes?: number; cwd?: string }): Promise<{
+    path: string;
+    content: string;
+    bytes: number;
+    truncated: boolean;
+  }> {
+    const requestId = `fr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.fileReadWaiters.delete(requestId);
+        reject(new Error("file read timed out"));
+      }, 15_000);
+      this.fileReadWaiters.set(requestId, { resolve, reject, timeout });
+      this.sendOrQueue(
+        JSON.stringify({
+          type: "bridge.fileRead",
+          requestId,
+          path,
+          ...(opts?.cwd ? { cwd: opts.cwd } : {}),
+          ...(opts?.maxBytes ? { maxBytes: opts.maxBytes } : {}),
+        }),
+      );
+    });
+  }
+
   cancel(requestId: string): void {
     this.sendOrQueue(JSON.stringify({ type: "bridge.cancel", requestId }));
   }
@@ -162,6 +203,21 @@ export class BridgeClient {
       }
       case "bridge.heartbeat.ack":
         return;
+      case "bridge.fileRead.result": {
+        const m = parsed as
+          | { requestId: string; ok: true; path: string; content: string; bytes: number; truncated: boolean }
+          | { requestId: string; ok: false; path: string; error: string };
+        const w = this.fileReadWaiters.get(m.requestId);
+        if (!w) return;
+        this.fileReadWaiters.delete(m.requestId);
+        clearTimeout(w.timeout);
+        if (m.ok) {
+          w.resolve({ path: m.path, content: m.content, bytes: m.bytes, truncated: m.truncated });
+        } else {
+          w.reject(new Error(m.error));
+        }
+        return;
+      }
       case "bridge.event": {
         const m = parsed as { requestId: string; event: BridgeExecutorEvent };
         this.cbs.onEvent(m.requestId, m.event);
@@ -229,6 +285,79 @@ export function clearBridgeTokenFromStorage(): void {
     window.localStorage.removeItem("voiceAgentBridgeToken");
   } catch {
     // ignore
+  }
+}
+
+// ── singleton bridge ──────────────────────────────────────────────────────
+//
+// The file-viewer popup needs to fetch file contents at any time, not
+// just during a live agent call. This module-level singleton keeps a
+// long-lived bridge connection alive for that purpose. AgentClient also
+// piggybacks on it for relaying request/cancel/event messages.
+
+let _singleton: BridgeClient | null = null;
+const _statusListeners = new Set<(s: BridgeStatus) => void>();
+const _eventListeners = new Set<(rid: string, ev: BridgeExecutorEvent) => void>();
+let _lastStatus: BridgeStatus = { kind: "disconnected" };
+
+/**
+ * Get (or lazily create) the page's shared bridge connection. Returns
+ * null if no pairing token is stored.
+ */
+export function getSharedBridge(): BridgeClient | null {
+  const token = getBridgeTokenFromStorage();
+  if (!token) {
+    if (_singleton) {
+      _singleton.close();
+      _singleton = null;
+    }
+    return null;
+  }
+  if (_singleton) return _singleton;
+  _singleton = new BridgeClient(
+    { token },
+    {
+      onStatus: (s) => {
+        _lastStatus = s;
+        for (const l of _statusListeners) {
+          try { l(s); } catch { /* ignore */ }
+        }
+      },
+      onEvent: (rid, ev) => {
+        for (const l of _eventListeners) {
+          try { l(rid, ev); } catch { /* ignore */ }
+        }
+      },
+    },
+  );
+  _singleton.connect();
+  return _singleton;
+}
+
+export function getSharedBridgeStatus(): BridgeStatus {
+  return _lastStatus;
+}
+
+export function subscribeBridgeStatus(cb: (s: BridgeStatus) => void): () => void {
+  _statusListeners.add(cb);
+  return () => _statusListeners.delete(cb);
+}
+
+export function subscribeBridgeEvents(
+  cb: (rid: string, ev: BridgeExecutorEvent) => void,
+): () => void {
+  _eventListeners.add(cb);
+  return () => _eventListeners.delete(cb);
+}
+
+export function disposeSharedBridge(): void {
+  if (_singleton) {
+    _singleton.close();
+    _singleton = null;
+  }
+  _lastStatus = { kind: "disconnected" };
+  for (const l of _statusListeners) {
+    try { l(_lastStatus); } catch { /* ignore */ }
   }
 }
 

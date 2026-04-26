@@ -33,7 +33,9 @@ export class SttPlugin {
 
   constructor(private opts: SttOptions) {
     this.dedupe = opts.dedupeConsecutiveFinals ?? true;
-    this.barge = opts.bargeInThreshold ?? { words: 2, chars: 6 };
+    // Lower threshold = faster barge-in. 1 word / 3 chars feels natural
+    // (e.g. "stop", "wait", "no") without firing on stray noise.
+    this.barge = opts.bargeInThreshold ?? { words: 1, chars: 3 };
     opts.provider.onEvent((e) => this.handle(e));
   }
 

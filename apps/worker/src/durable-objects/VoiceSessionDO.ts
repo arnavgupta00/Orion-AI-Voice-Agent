@@ -23,15 +23,14 @@
  * To change *what* the agent does mid-turn: see runtime/VoiceAgentRuntime.ts.
  */
 import type { Env } from "../env.js";
-import type { ClientEvent, ServerEvent, QualityPreset } from "@voice-agent/shared";
+import type { ClientEvent, ServerEvent, QualityPreset, ExecutorMode, ReasoningEffort } from "@voice-agent/shared";
 import { Brain } from "../runtime/Brain.js";
 import { resolveProviderConfig } from "../config/providers.js";
-import { DEFAULT_SYSTEM_PROMPT, defaultTools } from "../config/agent.js";
+import { CLOUD_SYSTEM_PROMPT, CODEX_SYSTEM_PROMPT, defaultTools } from "../config/agent.js";
 import { DeepgramSTTProvider } from "../providers/stt/DeepgramSTTProvider.js";
 import { MockSTTProvider } from "../providers/stt/MockSTTProvider.js";
 import { MockLLMProvider } from "../providers/llm/MockLLMProvider.js";
-import { OpenAICompatibleLLMProvider } from "../providers/llm/OpenAICompatibleLLMProvider.js";
-import { WorkersAILLMProvider } from "../providers/llm/WorkersAILLMProvider.js";
+import { createWorkersAIProvider, createOpenAICompatibleProvider } from "../providers/llm/AISDKProvider.js";
 import {
   RemoteAgentLLMProvider,
   type BridgeSubscription,
@@ -127,14 +126,26 @@ export class VoiceSessionDO {
 
     const url = new URL(request.url);
     const preset = (url.searchParams.get("preset") as QualityPreset | null) ?? undefined;
-    const systemPrompt = url.searchParams.get("systemPrompt") ?? this.env.VOICE_AGENT_SYSTEM_PROMPT ?? DEFAULT_SYSTEM_PROMPT;
+    const executorMode = (url.searchParams.get("executorMode") as ExecutorMode | null) ?? undefined;
+    const cloudModel = url.searchParams.get("cloudModel") ?? undefined;
+    const cloudReasoning = (url.searchParams.get("cloudReasoning") as ReasoningEffort | null) ?? undefined;
+    const codexModel = url.searchParams.get("codexModel") ?? undefined;
+    const codexReasoning = (url.searchParams.get("codexReasoning") as ReasoningEffort | null) ?? undefined;
+    const isRemoteExecutor = executorMode === "codex" || executorMode === "claude";
+    const defaultPrompt = isRemoteExecutor ? CODEX_SYSTEM_PROMPT : CLOUD_SYSTEM_PROMPT;
+    const systemPrompt = url.searchParams.get("systemPrompt") ?? defaultPrompt;
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     server.accept();
     this.clientWs = server;
 
-    await this.bootRuntime(preset, systemPrompt);
+    await this.bootRuntime(preset, systemPrompt, executorMode, {
+      ...(cloudModel ? { cloudModel } : {}),
+      ...(cloudReasoning ? { cloudReasoning } : {}),
+      ...(codexModel ? { codexModel } : {}),
+      ...(codexReasoning ? { codexReasoning } : {}),
+    });
 
     server.addEventListener("message", async (event) => {
       try {
@@ -160,9 +171,14 @@ export class VoiceSessionDO {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private async bootRuntime(preset: QualityPreset | undefined, systemPrompt: string): Promise<void> {
+  private async bootRuntime(
+    preset: QualityPreset | undefined,
+    systemPrompt: string,
+    executorMode?: ExecutorMode,
+    providerOverrides: Parameters<typeof resolveProviderConfig>[3] = {},
+  ): Promise<void> {
     if (this.runtime) return;
-    const cfg = resolveProviderConfig(this.env, preset);
+    const cfg = resolveProviderConfig(this.env, preset, executorMode, providerOverrides);
 
     const stt =
       cfg.stt.provider === "deepgram"
@@ -175,15 +191,17 @@ export class VoiceSessionDO {
 
     const llm =
       cfg.llm.provider === "openai-compatible"
-        ? new OpenAICompatibleLLMProvider(cfg.llm.apiKey, cfg.llm.baseUrl, cfg.llm.model)
+        ? createOpenAICompatibleProvider(cfg.llm.apiKey, cfg.llm.baseUrl, cfg.llm.model)
         : cfg.llm.provider === "workers-ai"
-          ? new WorkersAILLMProvider(this.env.AI, cfg.llm.model)
+          ? createWorkersAIProvider(this.env.AI, cfg.llm.model)
           : cfg.llm.provider === "remote-agent"
             ? new RemoteAgentLLMProvider({
                 executor: cfg.llm.executor,
                 defaultCwd: cfg.llm.defaultCwd,
                 sandbox: cfg.llm.sandbox,
                 approvalPolicy: cfg.llm.approvalPolicy,
+                model: cfg.llm.model,
+                reasoningEffort: cfg.llm.reasoningEffort,
                 emit: (ev) => this.send(ev),
                 subscribe: (id) => this.openBridgeSubscription(id),
               })
@@ -202,7 +220,7 @@ export class VoiceSessionDO {
       stt,
       llm,
       tts,
-      tools: defaultTools(),
+      tools: defaultTools(this.env),
       emit: (ev) => this.send(ev),
       // Forward server-side TTS audio. When SFU is active, frame + send
       // through the SFU ingest WS so the browser hears it as a real

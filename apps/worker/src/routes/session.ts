@@ -32,6 +32,11 @@ route.post("/", async (c) => {
   const params = new URLSearchParams();
   if (parsed.data.preset) params.set("preset", parsed.data.preset);
   if (parsed.data.systemPrompt) params.set("systemPrompt", parsed.data.systemPrompt);
+  if (parsed.data.executorMode) params.set("executorMode", parsed.data.executorMode);
+  if (parsed.data.cloudModel) params.set("cloudModel", parsed.data.cloudModel);
+  if (parsed.data.cloudReasoning) params.set("cloudReasoning", parsed.data.cloudReasoning);
+  if (parsed.data.codexModel) params.set("codexModel", parsed.data.codexModel);
+  if (parsed.data.codexReasoning) params.set("codexReasoning", parsed.data.codexReasoning);
   const controlWsUrl = `${wsProto}//${url.host}/session/${sessionId}/ws?${params.toString()}`;
 
   // RTK meeting (optional, only when keys are configured).

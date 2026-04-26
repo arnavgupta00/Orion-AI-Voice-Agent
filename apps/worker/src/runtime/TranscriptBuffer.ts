@@ -1,7 +1,7 @@
 /**
  * Buffers user/assistant turns. Caps stored history to keep DO memory small.
  */
-import type { LLMMessage } from "../providers/llm/LLMProvider.js";
+import type { LLMMessage, LLMToolCall } from "../providers/llm/LLMProvider.js";
 
 export class TranscriptBuffer {
   private history: LLMMessage[] = [];
@@ -20,6 +20,16 @@ export class TranscriptBuffer {
   appendAssistant(text: string) {
     if (!text.trim()) return;
     this.history.push({ role: "assistant", content: text });
+    this.trim();
+  }
+
+  /** Record an assistant message that issued one or more tool calls. */
+  appendAssistantWithToolCalls(text: string, toolCalls: LLMToolCall[]) {
+    if (!toolCalls.length) {
+      if (text.trim()) this.appendAssistant(text);
+      return;
+    }
+    this.history.push({ role: "assistant", content: text, toolCalls });
     this.trim();
   }
 

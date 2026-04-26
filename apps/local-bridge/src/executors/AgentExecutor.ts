@@ -13,6 +13,8 @@ export interface ExecutorStartParams {
   sandbox: "read-only" | "workspace-write" | "danger-full-access";
   approvalPolicy: "untrusted" | "on-request" | "never";
   systemPrompt?: string;
+  model?: string;
+  reasoningEffort?: "auto" | "minimal" | "low" | "medium" | "high" | "extra-high";
   signal: AbortSignal;
 }
 

@@ -10,15 +10,16 @@
  *      back via PCMPlayer.
  *   5. Forward server events into the zustand store.
  */
-import type { ClientEvent, ServerEvent, QualityPreset } from "@voice-agent/shared";
+import type { ClientEvent, ServerEvent, QualityPreset, ExecutorMode, ReasoningEffort } from "@voice-agent/shared";
 import { MicCapture } from "./audio/mic-capture.js";
 import { PCMPlayer } from "./audio/pcm-player.js";
 import { SfuTransport } from "./webrtc/sfu-transport.js";
-import { useAgentSession } from "./use-agent-session.js";
+import { useAgentSession, applyServerEventToStore } from "./use-agent-session.js";
 import { speakWithWebSpeech, cancelWebSpeech } from "./tts/web-speech.js";
 import {
-  BridgeClient,
-  getBridgeTokenFromStorage,
+  getSharedBridge,
+  subscribeBridgeStatus,
+  subscribeBridgeEvents,
   type BridgeStatus,
 } from "./bridge-client.js";
 
@@ -26,6 +27,12 @@ export type AgentClientOpts = {
   workerBaseUrl: string;
   preset?: QualityPreset;
   systemPrompt?: string;
+  /** "llm" = Workers AI / OpenAI on the worker. "codex"/"claude" = local Mac via bridge. */
+  executorMode?: ExecutorMode;
+  cloudModel?: string;
+  cloudReasoning?: ReasoningEffort;
+  codexModel?: string;
+  codexReasoning?: ReasoningEffort;
   /** Force-disable SFU (debug). Defaults to false (SFU enabled). */
   disableSfu?: boolean;
   /**
@@ -44,8 +51,14 @@ export class AgentClient {
   private rafId: number | null = null;
   private opts: AgentClientOpts;
   private sfuActive = false;
-  private bridge: BridgeClient | null = null;
+  private bridge: ReturnType<typeof getSharedBridge> = null;
   private bridgeStatus: BridgeStatus = { kind: "disconnected" };
+  private unsubStatus: (() => void) | null = null;
+  private unsubEvents: (() => void) | null = null;
+  private _sessionInfo: { sessionId: string; controlWsUrl: string; rtkAuthToken: string; meetingId: string } | null = null;
+
+  /** Session tokens from the last successful /session POST. Null before start() or after stop(). */
+  get sessionInfo() { return this._sessionInfo ? { ...this._sessionInfo } : null; }
 
   constructor(opts: AgentClientOpts) {
     this.opts = opts;
@@ -53,40 +66,30 @@ export class AgentClient {
   }
 
   private maybeStartBridge(): void {
-    const token = getBridgeTokenFromStorage();
-    if (!token) return;
-    this.bridge = new BridgeClient(
-      { token, ...(this.opts.bridgeUrl ? { url: this.opts.bridgeUrl } : {}) },
-      {
-        onStatus: (status) => {
-          this.bridgeStatus = status;
-          useAgentSession.getState().set({
-            bridge: status,
-          });
-          // Inform the worker so it can fail in-flight requests if the
-          // daemon dies mid-turn.
-          if (status.kind === "connected") {
-            this.send({ type: "bridge.status", connected: true });
-          } else if (
-            status.kind === "disconnected" ||
-            status.kind === "auth_failed" ||
-            status.kind === "error"
-          ) {
-            this.send({
-              type: "bridge.status",
-              connected: false,
-              reason: "reason" in status ? status.reason : status.kind,
-            });
-          }
-        },
-        onEvent: (requestId, event) => {
-          // Relay daemon events upstream to the worker so the
-          // RemoteAgentLLMProvider sees them.
-          this.send({ type: "bridge.event", requestId, event });
-        },
-      },
-    );
-    this.bridge.connect();
+    this.bridge = getSharedBridge();
+    if (!this.bridge) return;
+    this.unsubStatus = subscribeBridgeStatus((status) => {
+      this.bridgeStatus = status;
+      useAgentSession.getState().set({ bridge: status });
+      if (status.kind === "connected") {
+        this.send({ type: "bridge.status", connected: true });
+      } else if (
+        status.kind === "disconnected" ||
+        status.kind === "auth_failed" ||
+        status.kind === "error"
+      ) {
+        this.send({
+          type: "bridge.status",
+          connected: false,
+          reason: "reason" in status ? status.reason : status.kind,
+        });
+      }
+    });
+    this.unsubEvents = subscribeBridgeEvents((requestId, event) => {
+      // Relay daemon events upstream to the worker so the
+      // RemoteAgentLLMProvider sees them.
+      this.send({ type: "bridge.event", requestId, event });
+    });
   }
 
   async start(): Promise<void> {
@@ -97,7 +100,15 @@ export class AgentClient {
     const res = await fetch(`${this.opts.workerBaseUrl}/session`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ preset: this.opts.preset, systemPrompt: this.opts.systemPrompt }),
+      body: JSON.stringify({
+        preset: this.opts.preset,
+        systemPrompt: this.opts.systemPrompt,
+        executorMode: this.opts.executorMode,
+        cloudModel: this.opts.cloudModel,
+        cloudReasoning: this.opts.cloudReasoning,
+        codexModel: this.opts.codexModel,
+        codexReasoning: this.opts.codexReasoning,
+      }),
     });
     if (!res.ok) throw new Error(`Session create ${res.status}`);
     const data = (await res.json()) as {
@@ -105,6 +116,13 @@ export class AgentClient {
       controlWsUrl: string;
       meetingId: string;
       rtkAuthToken: string;
+    };
+
+    this._sessionInfo = {
+      sessionId: data.sessionId,
+      controlWsUrl: data.controlWsUrl,
+      rtkAuthToken: data.rtkAuthToken,
+      meetingId: data.meetingId,
     };
 
     await this.openControlWs(data.controlWsUrl);
@@ -152,7 +170,12 @@ export class AgentClient {
     this.ws?.close();
     this.ws = null;
     this.sfuActive = false;
-    this.bridge?.close();
+    this._sessionInfo = null;
+    this.unsubStatus?.();
+    this.unsubEvents?.();
+    this.unsubStatus = null;
+    this.unsubEvents = null;
+    // Don't close the shared bridge — the file viewer still needs it.
     this.bridge = null;
   }
 
@@ -208,14 +231,33 @@ export class AgentClient {
       case "transcript.partial":
         s.set({ partial: msg.text });
         return;
-      case "transcript.final":
+      case "transcript.final": {
+        // If the agent had been streaming text without a TTS commit, flush
+        // it as a final AI line before recording the user's new turn.
+        if (s.agentPartial && s.agentPartial.trim()) {
+          s.appendFinal(`AI: ${s.agentPartial.trim()}`);
+        }
+        s.set({ agentPartial: "" });
         s.appendFinal(`You: ${msg.text}`);
+        // New user turn — clear the previous reply's panels (markdown,
+        // activity, files).
+        applyServerEventToStore(msg);
         return;
+      }
       case "agent.text.delta":
-        s.set({ partial: (s.partial ?? "") + msg.text });
+        s.set({ agentPartial: (s.agentPartial ?? "") + msg.text });
+        return;
+      case "agent.display":
+        applyServerEventToStore(msg);
+        return;
+      case "agent.activity":
+        applyServerEventToStore(msg);
+        return;
+      case "agent.thinking":
+        applyServerEventToStore(msg);
         return;
       case "agent.speak":
-        s.set({ partial: "" });
+        s.set({ partial: "", agentPartial: "" });
         void speakWithWebSpeech(msg.text, {
           onStart: () => s.set({ state: "speaking" }),
           onEnd: () => s.set({ state: "listening" }),
@@ -235,14 +277,14 @@ export class AgentClient {
         return;
       case "agent.audio.end":
         if (!this.sfuActive) this.pcm.stop();
-        s.set({ aiAmp: 0, state: "listening" });
+        s.set({ aiAmp: 0, state: "listening", agentPartial: "" });
         return;
       case "sfu.ready":
         console.info("[sfu] adapters ready");
         return;
       case "session.ended":
         console.info("[session] ended:", msg.reason);
-        s.set({ partial: "", aiAmp: 0, userAmp: 0, state: "idle" });
+        s.set({ partial: "", agentPartial: "", aiAmp: 0, userAmp: 0, state: "idle" });
         s.appendFinal(`(call ended: ${msg.reason})`);
         // Tear down transports — the worker has already closed its side.
         void this.stop().catch(() => {/* ignore */});
@@ -251,6 +293,7 @@ export class AgentClient {
         s.set({ error: msg.error });
         return;
       case "bridge.request":
+        s.set({ activeCwd: msg.cwd });
         if (!this.bridge) {
           // No daemon configured — fail the request immediately so the
           // LLM stream terminates instead of hanging.
@@ -279,6 +322,8 @@ export class AgentClient {
           sandbox: msg.sandbox,
           approvalPolicy: msg.approvalPolicy,
           ...(msg.systemPrompt ? { systemPrompt: msg.systemPrompt } : {}),
+          ...(msg.model ? { model: msg.model } : {}),
+          ...(msg.reasoningEffort ? { reasoningEffort: msg.reasoningEffort } : {}),
         });
         return;
       case "bridge.cancel":

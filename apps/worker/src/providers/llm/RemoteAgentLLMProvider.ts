@@ -44,6 +44,8 @@ export interface RemoteAgentLLMProviderOptions {
   defaultCwd: string;
   sandbox: "read-only" | "workspace-write" | "danger-full-access";
   approvalPolicy: "untrusted" | "on-request" | "never";
+  model?: string;
+  reasoningEffort?: "auto" | "minimal" | "low" | "medium" | "high" | "extra-high";
   /** Push a server event to the browser. */
   emit: (event: ServerEvent) => void;
   /** Open a stream of bridge events for a specific requestId. */
@@ -96,6 +98,8 @@ export class RemoteAgentLLMProvider implements LLMProvider {
       sandbox: this.opts.sandbox,
       approvalPolicy: this.opts.approvalPolicy,
       ...(systemPrompt ? { systemPrompt } : {}),
+      ...(this.opts.model ? { model: this.opts.model } : {}),
+      ...(this.opts.reasoningEffort ? { reasoningEffort: this.opts.reasoningEffort } : {}),
     });
 
     const onAbort = () => {
@@ -122,6 +126,12 @@ export class RemoteAgentLLMProvider implements LLMProvider {
           case "text_delta":
             yield { type: "text_delta", text: ev.text };
             break;
+          case "display":
+            // Push the rich markdown panel out as a side-channel server
+            // event. The TTS pipeline ignores it; the browser shows it
+            // in the markdown response panel.
+            this.opts.emit({ type: "agent.display", markdown: ev.markdown });
+            break;
           case "final":
             // Codex emits assistant_message on item.completed which we
             // already mapped to text_delta. `final` (if used in future)
@@ -129,32 +139,50 @@ export class RemoteAgentLLMProvider implements LLMProvider {
             if (ev.text) yield { type: "text_delta", text: ev.text };
             break;
           case "tool_started":
-            // Narrate tool activity so the user hears progress. Keep it
-            // short — TTS-friendly.
-            yield {
-              type: "text_delta",
-              text: narrateToolStart(ev.tool, ev.detail),
-            };
+            // Surface the tool call in the side activity feed (visual).
+            // We no longer narrate it via TTS — codex's own agent_message
+            // updates now stream through and are spoken per-message,
+            // so the user already hears progress in natural language.
+            this.opts.emit({
+              type: "agent.activity",
+              activity: {
+                kind: "tool",
+                tool: ev.tool,
+                status: "started",
+                ...(ev.detail ? { detail: ev.detail } : {}),
+                ts: Date.now(),
+              },
+            });
             break;
           case "tool_output":
-            // Don't read raw command output aloud — it's noisy and may
-            // contain secrets. Emit a brief acknowledgement only when
-            // there's an interesting non-zero exit code.
-            if (ev.exitCode !== undefined && ev.exitCode !== 0) {
-              yield {
-                type: "text_delta",
-                text: ` (exit code ${ev.exitCode}). `,
-              };
-            }
+            this.opts.emit({
+              type: "agent.activity",
+              activity: {
+                kind: "tool",
+                tool: ev.tool,
+                status: ev.exitCode === undefined || ev.exitCode === 0 ? "completed" : "failed",
+                output: ev.output,
+                ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+                ts: Date.now(),
+              },
+            });
             break;
           case "file_change":
-            yield {
-              type: "text_delta",
-              text: narrateFileChange(ev.change, ev.path),
-            };
+            this.opts.emit({
+              type: "agent.activity",
+              activity: {
+                kind: "file",
+                path: ev.path,
+                change: ev.change,
+                ts: Date.now(),
+              },
+            });
             break;
           case "reasoning":
-            // Skip — keep TTS focused on the user-facing answer.
+            this.opts.emit({
+              type: "agent.activity",
+              activity: { kind: "reasoning", text: ev.text, ts: Date.now() },
+            });
             break;
           case "approval_request":
             // v1: just narrate. v3 will plumb a real approval round-trip.
@@ -180,27 +208,7 @@ export class RemoteAgentLLMProvider implements LLMProvider {
   }
 }
 
-// ── narration helpers ─────────────────────────────────────────────────────
-
-function narrateToolStart(tool: string, detail?: string): string {
-  if (tool === "shell" && detail) {
-    // Read just the command name, not its args (safer + shorter).
-    const head = detail.trim().split(/\s+/)[0] ?? "command";
-    return ` Running ${head}. `;
-  }
-  if (tool === "web_search") return ` Searching the web. `;
-  return ` Using ${tool}. `;
-}
-
-function narrateFileChange(
-  kind: "create" | "modify" | "delete",
-  filePath: string,
-): string {
-  const base = filePath.split("/").pop() ?? filePath;
-  if (kind === "create") return ` Created ${base}. `;
-  if (kind === "delete") return ` Deleted ${base}. `;
-  return ` Edited ${base}. `;
-}
+// ── helpers ─────────────────────────────────────────────────────
 
 function truncate(s: string, max: number): string {
   return s.length <= max ? s : s.slice(0, max) + "…";

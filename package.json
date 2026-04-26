@@ -20,5 +20,8 @@
         "react-dom": "19"
       }
     }
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
   }
 }

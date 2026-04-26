@@ -31,6 +31,8 @@ export const BridgeRequestSchema = z.object({
     .default("on-request"),
   /** Optional structured system instructions. */
   systemPrompt: z.string().optional(),
+  model: z.string().min(1).optional(),
+  reasoningEffort: z.enum(["auto", "minimal", "low", "medium", "high"]).optional(),
 });
 
 export const BridgeCancelSchema = z.object({
@@ -43,11 +45,23 @@ export const BridgeHeartbeatSchema = z.object({
   t: z.number(),
 });
 
+/** Read a single file under allowedRoots. Used by the file-viewer popup. */
+export const BridgeFileReadSchema = z.object({
+  type: z.literal("bridge.fileRead"),
+  requestId: z.string().min(1),
+  path: z.string().min(1),
+  /** Resolve relative paths against this cwd, or allowedRoots[0] if omitted. */
+  cwd: z.string().min(1).optional(),
+  /** Optional max bytes; defaults server-side. */
+  maxBytes: z.number().int().positive().optional(),
+});
+
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   BridgeHelloSchema,
   BridgeRequestSchema,
   BridgeCancelSchema,
   BridgeHeartbeatSchema,
+  BridgeFileReadSchema,
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
@@ -58,6 +72,22 @@ export type DaemonEvent =
   | { type: "bridge.auth.failed"; reason: string }
   | { type: "bridge.heartbeat.ack"; t: number }
   | { type: "bridge.event"; requestId: string; event: ExecutorEvent }
+  | {
+      type: "bridge.fileRead.result";
+      requestId: string;
+      ok: true;
+      path: string;
+      content: string;
+      bytes: number;
+      truncated: boolean;
+    }
+  | {
+      type: "bridge.fileRead.result";
+      requestId: string;
+      ok: false;
+      path: string;
+      error: string;
+    }
   | { type: "bridge.error"; requestId?: string; error: string };
 
 export type ExecutorEvent =
@@ -69,5 +99,7 @@ export type ExecutorEvent =
   | { kind: "file_change"; path: string; change: "create" | "modify" | "delete" }
   | { kind: "approval_request"; description: string; id: string }
   | { kind: "final"; text: string }
+  /** Rich markdown panel content (separate channel from spoken text). */
+  | { kind: "display"; markdown: string }
   | { kind: "error"; error: string }
   | { kind: "done" };

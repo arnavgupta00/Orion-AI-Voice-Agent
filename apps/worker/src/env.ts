@@ -9,7 +9,6 @@ export interface Env {
 
   // Vars (public)
   VOICE_AGENT_DEFAULT_PRESET: "dev" | "balanced" | "premium" | "ultra";
-  VOICE_AGENT_SYSTEM_PROMPT: string;
   RTK_BASE_URL: string;
   OPENAI_BASE_URL: string;
   OPENAI_MODEL: string;
@@ -39,6 +38,11 @@ export interface Env {
   // Optional upgrade keys
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+
+  // Optional search key — enables the `web_search` tool.
+  // Free tier: https://brave.com/search/api/ (2000 req/month, no card)
+  // Set via: wrangler secret put BRAVE_SEARCH_API_KEY
+  BRAVE_SEARCH_API_KEY?: string;
   GEMINI_API_KEY?: string;
   ELEVENLABS_API_KEY?: string;
   ELEVENLABS_VOICE_ID?: string;

@@ -5,10 +5,20 @@
 /** LLM provider interface — vendor agnostic streaming. */
 import type { Tool } from "../../tools/Tool.js";
 
+export type LLMToolCall = {
+  id: string;
+  name: string;
+  /** Stringified JSON arguments. */
+  arguments: string;
+};
+
 export type LLMMessage = {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /** Set on `tool` messages: matches the assistant's tool_call id. */
   toolCallId?: string;
+  /** Set on `assistant` messages that issued tool calls. */
+  toolCalls?: LLMToolCall[];
 };
 
 export type LLMStreamEvent =
