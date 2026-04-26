@@ -187,6 +187,13 @@ export class AgentClient {
       case "sfu.ready":
         console.info("[sfu] adapters ready");
         return;
+      case "session.ended":
+        console.info("[session] ended:", msg.reason);
+        s.set({ partial: "", aiAmp: 0, userAmp: 0, state: "idle" });
+        s.appendFinal(`(call ended: ${msg.reason})`);
+        // Tear down transports — the worker has already closed its side.
+        void this.stop().catch(() => {/* ignore */});
+        return;
       case "error":
         s.set({ error: msg.error });
         return;

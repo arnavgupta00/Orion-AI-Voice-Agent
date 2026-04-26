@@ -24,7 +24,7 @@
  */
 import type { Env } from "../env.js";
 import type { ClientEvent, ServerEvent, QualityPreset } from "@voice-agent/shared";
-import { VoiceAgentRuntime } from "../runtime/VoiceAgentRuntime.js";
+import { Brain } from "../runtime/Brain.js";
 import { resolveProviderConfig } from "../config/providers.js";
 import { DEFAULT_SYSTEM_PROMPT, defaultTools } from "../config/agent.js";
 import { DeepgramSTTProvider } from "../providers/stt/DeepgramSTTProvider.js";
@@ -64,7 +64,7 @@ interface SfuState {
 }
 
 export class VoiceSessionDO {
-  private runtime: VoiceAgentRuntime | null = null;
+  private runtime: Brain | null = null;
   private clientWs: WebSocket | null = null;
   private sessionId: string;
   private sfu: SfuState | null = null;
@@ -100,7 +100,7 @@ export class VoiceSessionDO {
       return this.handleSfuDown(request);
     }
     if (url.pathname === "/health") {
-      return Response.json({ ok: true, sessionId: this.sessionId, state: this.runtime?.fsm.state ?? "idle" });
+      return Response.json({ ok: true, sessionId: this.sessionId, state: this.runtime?.state ?? "idle" });
     }
     return new Response("Not found", { status: 404 });
   }
@@ -171,7 +171,7 @@ export class VoiceSessionDO {
           ? new DeepgramTTSProvider(this.env.DEEPGRAM_API_KEY, { model: cfg.tts.model })
           : new BrowserTTSProvider();
 
-    this.runtime = new VoiceAgentRuntime({
+    this.runtime = new Brain({
       sessionId: this.sessionId,
       systemPrompt,
       stt,
