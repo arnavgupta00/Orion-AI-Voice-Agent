@@ -14,6 +14,11 @@ import { AgentClient } from "@/lib/agent-client";
 import { useAgentSession } from "@/lib/use-agent-session";
 import VoiceSphere from "@/components/VoiceSphere";
 import { primeWebSpeech } from "@/lib/tts/web-speech";
+import {
+  consumeBridgeTokenFromUrl,
+  clearBridgeTokenFromStorage,
+  getBridgeTokenFromStorage,
+} from "@/lib/bridge-client";
 
 const META = import.meta as unknown as { env?: Record<string, string | undefined> };
 const WORKER_URL =
@@ -26,13 +31,33 @@ export default function AgentPanel() {
   const [connecting, setConnecting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const clientRef = useRef<AgentClient | null>(null);
-  const { state, partial, finalLines, error } = useAgentSession();
+  const { state, partial, finalLines, error, bridge } = useAgentSession();
+  const [pairedToast, setPairedToast] = useState<string | null>(null);
+  const [hasBridgeToken, setHasBridgeToken] = useState(false);
 
   useEffect(() => {
+    // One-click pairing: ?bridgeToken=… in URL → persist + strip param.
+    const captured = consumeBridgeTokenFromUrl();
+    setHasBridgeToken(captured !== null || getBridgeTokenFromStorage() !== null);
+    if (captured) {
+      setPairedToast("Local bridge paired ✓ Reload pending operations to use Codex.");
+      const t = window.setTimeout(() => setPairedToast(null), 6000);
+      return () => {
+        window.clearTimeout(t);
+        void clientRef.current?.stop();
+      };
+    }
     return () => {
       void clientRef.current?.stop();
     };
   }, []);
+
+  const unpair = () => {
+    clearBridgeTokenFromStorage();
+    setHasBridgeToken(false);
+    setPairedToast("Local bridge unpaired.");
+    window.setTimeout(() => setPairedToast(null), 3000);
+  };
 
   const start = async () => {
     setStartError(null);
@@ -69,6 +94,28 @@ export default function AgentPanel() {
       <div className="pointer-events-none absolute left-6 top-6 z-20 text-xs uppercase tracking-[0.3em] text-white/40">
         Voice Agent
       </div>
+
+      {/* Top-right bridge status */}
+      {hasBridgeToken && (
+        <div className="pointer-events-auto absolute right-6 top-6 z-20 flex items-center gap-2">
+          <BridgePill bridge={bridge} />
+          <button
+            onClick={unpair}
+            className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] uppercase tracking-wider text-white/60 backdrop-blur-md transition hover:bg-white/10"
+            title="Forget bridge token"
+          >
+            Unpair
+          </button>
+        </div>
+      )}
+
+      {pairedToast && (
+        <div className="pointer-events-none absolute inset-x-0 top-20 z-30 flex justify-center">
+          <div className="rounded-full border border-emerald-300/30 bg-emerald-500/15 px-4 py-2 text-xs text-emerald-100 backdrop-blur-md">
+            {pairedToast}
+          </div>
+        </div>
+      )}
 
       {/* ─── Idle CTA — centered above the bottom info row ─── */}
       {!running && !connecting && (
@@ -147,6 +194,46 @@ function Spinner() {
       className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-cyan-200/30 border-t-cyan-200"
       aria-hidden
     />
+  );
+}
+
+function BridgePill({
+  bridge,
+}: {
+  bridge: import("@/lib/bridge-client").BridgeStatus | null;
+}) {
+  const kind = bridge?.kind ?? "disconnected";
+  const styles: Record<string, string> = {
+    connected: "bg-emerald-400/10 text-emerald-200 border-emerald-300/30",
+    connecting: "bg-cyan-400/10 text-cyan-100 border-cyan-300/30",
+    disconnected: "bg-white/5 text-white/45 border-white/10",
+    auth_failed: "bg-rose-400/15 text-rose-200 border-rose-400/40",
+    error: "bg-rose-400/15 text-rose-200 border-rose-400/40",
+  };
+  const label: Record<string, string> = {
+    connected: "Bridge ✓",
+    connecting: "Bridge …",
+    disconnected: "Bridge offline",
+    auth_failed: "Bridge auth failed",
+    error: "Bridge error",
+  };
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] uppercase tracking-wider ${
+        styles[kind] ?? styles.disconnected
+      }`}
+      title={
+        bridge?.kind === "connected"
+          ? `Allowed roots: ${bridge.allowedRoots.join(", ")}`
+          : bridge?.kind === "auth_failed" || bridge?.kind === "error"
+            ? bridge.kind === "auth_failed"
+              ? bridge.reason
+              : bridge.error
+            : undefined
+      }
+    >
+      {label[kind] ?? kind}
+    </span>
   );
 }
 

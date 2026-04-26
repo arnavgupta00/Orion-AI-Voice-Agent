@@ -213,3 +213,51 @@ export function getBridgeTokenFromStorage(): string | null {
     return null;
   }
 }
+
+/** Persist a pairing token in localStorage. */
+export function setBridgeTokenInStorage(token: string): void {
+  try {
+    window.localStorage.setItem("voiceAgentBridgeToken", token);
+  } catch {
+    // ignore — Safari private mode etc.
+  }
+}
+
+/** Forget the pairing token (e.g. on "Unpair" click). */
+export function clearBridgeTokenFromStorage(): void {
+  try {
+    window.localStorage.removeItem("voiceAgentBridgeToken");
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * If the current URL carries `?bridgeToken=…`, persist it and strip the
+ * param from history so reloads stay clean. Returns the token captured
+ * (if any) so the caller can decide whether to surface a toast.
+ *
+ * This enables one-click pairing: the local-bridge daemon prints a URL
+ * like `https://your-app/?bridgeToken=abc123`; clicking it pairs the
+ * browser without ever hand-pasting into devtools.
+ */
+export function consumeBridgeTokenFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  let url: URL;
+  try {
+    url = new URL(window.location.href);
+  } catch {
+    return null;
+  }
+  const token = url.searchParams.get("bridgeToken");
+  if (!token) return null;
+  setBridgeTokenInStorage(token);
+  url.searchParams.delete("bridgeToken");
+  const cleaned = url.pathname + (url.searchParams.toString() ? `?${url.searchParams}` : "") + url.hash;
+  try {
+    window.history.replaceState(null, "", cleaned);
+  } catch {
+    // ignore
+  }
+  return token;
+}
