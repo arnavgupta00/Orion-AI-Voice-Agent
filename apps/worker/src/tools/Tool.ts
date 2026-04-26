@@ -12,6 +12,8 @@ export type ToolDefinition = {
 
 export interface ToolContext {
   sessionId: string;
+  /** End the call. Provided by the runtime; tools call this for hangup. */
+  endSession?: (reason?: string) => Promise<void> | void;
   // Add app-specific service handles here as the template grows.
 }
 

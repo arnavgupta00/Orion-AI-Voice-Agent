@@ -28,6 +28,7 @@ export type ServerEvent =
   | { type: "sfu.ready" } // SFU adapters are connected; AI audio will arrive over WebRTC
   | { type: "tool.call"; id: string; name: string; arguments: unknown; requiresConfirmation: boolean }
   | { type: "tool.result"; id: string; result: unknown }
+  | { type: "session.ended"; reason: string }
   | { type: "error"; error: string }
   | { type: "pong"; t: number };
 

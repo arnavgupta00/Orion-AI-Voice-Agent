@@ -35,6 +35,8 @@ export interface RuntimeDeps {
   emit: (event: ServerEvent) => void;
   /** Publish synthesized audio to the WebRTC track (if server-side TTS). */
   publishAudio?: (chunk: ArrayBuffer, mimeType: string) => Promise<void>;
+  /** End the call (close transports, tear down). Called by the `end_session` tool. */
+  endSession?: (reason?: string) => Promise<void> | void;
 }
 
 export class VoiceAgentRuntime {
@@ -228,11 +230,27 @@ export class VoiceAgentRuntime {
       return;
     }
     try {
-      const result = await tool.execute(args, { sessionId: this.deps.sessionId });
+      const result = await tool.execute(args, {
+        sessionId: this.deps.sessionId,
+        endSession: this.deps.endSession
+          ? async (reason) => {
+              await this.waitForSpeechDrain();
+              await this.deps.endSession!(reason);
+            }
+          : undefined,
+      });
       this.transcript.appendToolResult(id, result);
       this.deps.emit({ type: "tool.result", id, result });
     } catch (err) {
       this.transcript.appendToolResult(id, { error: String(err) });
     }
+  }
+
+  /** Resolve once TTS has finished speaking and queue is empty. */
+  private waitForSpeechDrain(): Promise<void> {
+    if (!this.tts.isSpeaking() && this.tts.getQueueLength() === 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const off = this.tts.onQueueDrained(() => { off(); resolve(); });
+    });
   }
 }

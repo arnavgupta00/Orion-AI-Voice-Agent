@@ -193,6 +193,15 @@ export class VoiceSessionDO {
           this.clientWs.send(chunk);
         }
       },
+      // Agent-driven hangup: the `end_session` tool calls this after
+      // the farewell finishes speaking.
+      endSession: async (reason) => {
+        this.send({ type: "session.ended", reason: reason ?? "agent ended" });
+        await this.runtime?.stop();
+        this.runtime = null;
+        try { this.clientWs?.close(1000, reason ?? "agent ended"); } catch {}
+        this.clientWs = null;
+      },
     });
     await this.runtime.start();
 
