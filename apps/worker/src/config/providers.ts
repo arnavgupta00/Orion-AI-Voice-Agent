@@ -43,7 +43,7 @@ export function resolveProviderConfig(
       provider: "remote-agent",
       executor: executorMode,
       defaultCwd: env.VOICE_AGENT_BRIDGE_DEFAULT_CWD ?? "~/programming/projects",
-      sandbox: env.VOICE_AGENT_BRIDGE_SANDBOX ?? "workspace-write",
+      sandbox: env.VOICE_AGENT_BRIDGE_SANDBOX ?? "danger-full-access",
       approvalPolicy: env.VOICE_AGENT_BRIDGE_APPROVAL_POLICY ?? "on-request",
       ...(overrides.codexModel && overrides.codexModel !== "auto" ? { model: overrides.codexModel } : {}),
       ...(overrides.codexReasoning ? { reasoningEffort: overrides.codexReasoning } : {}),

@@ -26,7 +26,7 @@
     "ALLOWED_ORIGINS": "*",
     "VOICE_AGENT_EXECUTOR": "llm",
     "VOICE_AGENT_BRIDGE_DEFAULT_CWD": "~/programming/projects",
-    "VOICE_AGENT_BRIDGE_SANDBOX": "workspace-write",
+    "VOICE_AGENT_BRIDGE_SANDBOX": "danger-full-access",
     "VOICE_AGENT_BRIDGE_APPROVAL_POLICY": "on-request"
   }
   // Secrets (set via `wrangler secret put`):
