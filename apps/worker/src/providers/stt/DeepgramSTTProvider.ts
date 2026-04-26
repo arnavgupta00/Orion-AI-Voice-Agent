@@ -49,6 +49,10 @@ export class DeepgramSTTProvider implements STTProvider {
       // Improve accuracy on technical/code-related vocabulary.
       numerals: "true",
     });
+    // Boost wake-word recognition. nova-3 uses `keyterm` (not `keywords`).
+    // Format: word:intensifier (1–5). Both singular and prefixed forms.
+    params.append("keyterm", "orion:5");
+    params.append("keyterm", "hey orion:4");
     const url = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
 
     // Workers-compatible WebSocket sub-protocol auth (Deepgram supports it).

@@ -229,9 +229,9 @@ const BG_FRAG = /* glsl */ `
     float r = length(dir.xy);
     float vig = smoothstep(0.0, 1.4, r);
 
-    vec3 deep   = vec3(0.020, 0.030, 0.060);
-    vec3 horizon= vec3(0.050, 0.090, 0.155);
-    vec3 nebTint= vec3(0.10, 0.06, 0.18);
+    vec3 deep   = vec3(0.016, 0.010, 0.045);
+    vec3 horizon= vec3(0.040, 0.022, 0.110);
+    vec3 nebTint= vec3(0.12, 0.04, 0.22);
 
     vec3 col = mix(deep, horizon, band);
     col += nebTint * nebula * band;
@@ -293,49 +293,52 @@ type Palette = {
 
 const PALETTES = {
   idle: {
-    core: new THREE.Color(0.025, 0.020, 0.075),
-    rim:  new THREE.Color(0.22, 0.14, 0.55),
-    accent: new THREE.Color(0.45, 0.20, 0.70),
-    aura: new THREE.Color(0.30, 0.18, 0.65),
-    spark: new THREE.Color(0.55, 0.45, 0.95),
-    iri: 0.10,
+    core:   new THREE.Color(0.018, 0.010, 0.060),
+    rim:    new THREE.Color(0.20,  0.10,  0.50),
+    accent: new THREE.Color(0.38,  0.14,  0.65),
+    aura:   new THREE.Color(0.22,  0.12,  0.55),
+    spark:  new THREE.Color(0.50,  0.38,  0.90),
+    iri: 0.08,
+    hue: 0.75,
+  },
+  // User speaking — cool lavender / blue-violet (brighter, lighter)
+  listening: {
+    core:   new THREE.Color(0.04,  0.02,  0.20),
+    rim:    new THREE.Color(0.55,  0.35,  1.00),
+    accent: new THREE.Color(0.70,  0.55,  1.00),
+    aura:   new THREE.Color(0.50,  0.38,  0.95),
+    spark:  new THREE.Color(0.75,  0.65,  1.00),
+    iri: 0.30,
     hue: 0.72,
   },
-  listening: {
-    core: new THREE.Color(0.02, 0.10, 0.18),
-    rim:  new THREE.Color(0.05, 0.65, 0.95),
-    accent: new THREE.Color(0.85, 0.20, 0.60),
-    aura: new THREE.Color(0.20, 0.75, 1.0),
-    spark: new THREE.Color(0.55, 0.90, 1.0),
-    iri: 0.45,
-    hue: 0.52,
-  },
+  // Thinking — deep pulsing violet/orchid (iridescent rainbow shift)
   thinking: {
-    core: new THREE.Color(0.05, 0.04, 0.20),
-    rim:  new THREE.Color(0.55, 0.35, 0.90),
-    accent: new THREE.Color(0.95, 0.50, 0.85),
-    aura: new THREE.Color(0.55, 0.45, 0.95),
-    spark: new THREE.Color(0.85, 0.65, 1.0),
+    core:   new THREE.Color(0.05,  0.02,  0.22),
+    rim:    new THREE.Color(0.55,  0.22,  0.90),
+    accent: new THREE.Color(0.88,  0.30,  0.95),
+    aura:   new THREE.Color(0.55,  0.28,  0.92),
+    spark:  new THREE.Color(0.85,  0.60,  1.00),
     iri: 1.00,
     hue: 0.0,
   },
+  // Agent speaking — warm magenta-violet (deeper, richer than listening)
   speaking: {
-    core: new THREE.Color(0.45, 0.10, 0.05),
-    rim:  new THREE.Color(0.98, 0.55, 0.18),
-    accent: new THREE.Color(0.95, 0.20, 0.55),
-    aura: new THREE.Color(0.95, 0.45, 0.30),
-    spark: new THREE.Color(1.0, 0.75, 0.45),
-    iri: 0.35,
-    hue: 0.08,
+    core:   new THREE.Color(0.12,  0.02,  0.18),
+    rim:    new THREE.Color(0.82,  0.18,  0.95),
+    accent: new THREE.Color(0.95,  0.35,  0.85),
+    aura:   new THREE.Color(0.72,  0.15,  0.85),
+    spark:  new THREE.Color(1.00,  0.55,  0.95),
+    iri: 0.40,
+    hue: 0.82,
   },
   error: {
-    core: new THREE.Color(0.10, 0.0, 0.0),
-    rim:  new THREE.Color(0.65, 0.04, 0.06),
-    accent: new THREE.Color(0.85, 0.15, 0.10),
-    aura: new THREE.Color(0.75, 0.10, 0.10),
-    spark: new THREE.Color(0.95, 0.30, 0.25),
+    core:   new THREE.Color(0.10,  0.0,   0.06),
+    rim:    new THREE.Color(0.60,  0.04,  0.22),
+    accent: new THREE.Color(0.75,  0.10,  0.35),
+    aura:   new THREE.Color(0.65,  0.06,  0.20),
+    spark:  new THREE.Color(0.90,  0.25,  0.40),
     iri: 0.05,
-    hue: 0.0,
+    hue: 0.92,
   },
 } satisfies Record<string, Palette>;
 

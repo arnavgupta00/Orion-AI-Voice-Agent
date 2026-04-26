@@ -44,8 +44,8 @@ const GOODBYE_RE = /\b(good ?bye|bye(?: ?bye)?|hang ?up|end (?:the )?(?:call|ses
 
 /** Wake word — the agent only reacts to utterances that contain it OR
  *  that arrive within {@link GRACE_WINDOW_MS} after its previous reply. */
-const AGENT_NAME = "Kai";
-const WAKE_RE = /\b(?:hey\s+|okay\s+|ok\s+)?kai\b[\s,.!?-]*/i;
+const AGENT_NAME = "Orion";
+const WAKE_RE = /\b(?:hey\s+|okay\s+|ok\s+)?orion\b[\s,.!?-]*/i;
 /** How long after the agent's last response the user can speak freely without re-saying the name. */
 const GRACE_WINDOW_MS = 15_000;
 
@@ -152,31 +152,31 @@ export class Brain {
    * before the user finishes their thought. Codex gets a longer debounce.
    */
   private handleAcceptedFinal(text: string): void {
+    const isCodex = this.deps.executorMode === "codex" || this.deps.executorMode === "claude";
     const hasWake = WAKE_RE.test(text);
     const inGrace = Date.now() < this.awakeUntil;
     const isBusy = this._state === "speaking" || this._state === "thinking";
 
     let prompt = text;
-    if (hasWake) {
-      // Strip every instance of the wake word + adjacent punctuation.
-      prompt = text.replace(new RegExp(WAKE_RE.source, "gi"), "").trim();
-    }
 
-    if (!hasWake && isBusy) {
-      // Agent is mid-response and user didn't say the name — ignore.
-      return;
-    }
-    if (!hasWake && !inGrace) {
-      // Outside grace window and no wake word — user wasn't talking to the agent.
-      return;
-    }
-
-    // If the wake word was the entire utterance, treat it as a greeting.
-    if (!prompt) prompt = "Hi.";
-
-    if (hasWake && isBusy) {
-      // Explicit interrupt with new instruction.
-      this.userInterrupt();
+    if (isCodex) {
+      // Codex/Claude mode: no wake-word gate — always respond.
+      // Strip the wake word if it happens to be present (convenience).
+      if (hasWake) {
+        prompt = text.replace(new RegExp(WAKE_RE.source, "gi"), "").trim();
+      }
+      if (!prompt) prompt = "Hi.";
+      // Still allow barge-in: if agent is speaking/thinking and user talks, interrupt.
+      if (isBusy) this.userInterrupt();
+    } else {
+      // Cloud LLM mode: wake-word required outside the grace window.
+      if (hasWake) {
+        prompt = text.replace(new RegExp(WAKE_RE.source, "gi"), "").trim();
+      }
+      if (!hasWake && isBusy) return;
+      if (!hasWake && !inGrace) return;
+      if (!prompt) prompt = "Hi.";
+      if (hasWake && isBusy) this.userInterrupt();
     }
 
     // Coalesce rapid utterances: cancel any pending debounced run.
