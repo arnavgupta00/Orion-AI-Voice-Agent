@@ -31,6 +31,10 @@ export class SfuTransport {
   /** Analyser fed by the local mic. Drives the user-side sphere viz. */
   userAnalyser: AnalyserNode | null = null;
 
+  setMicMuted(muted: boolean): void {
+    this.micStream?.getAudioTracks().forEach((t) => { t.enabled = !muted; });
+  }
+
   async start(workerBaseUrl: string, sessionId: string, events: SfuTransportEvents = {}): Promise<void> {
     try {
       // --- Mic ---

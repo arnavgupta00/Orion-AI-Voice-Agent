@@ -42,6 +42,10 @@ export class MicCapture {
     // Worklet does not need to reach destination; keep silent.
   }
 
+  setMuted(muted: boolean): void {
+    this.stream?.getAudioTracks().forEach((t) => { t.enabled = !muted; });
+  }
+
   async stop(): Promise<void> {
     this.stream?.getTracks().forEach((t) => t.stop());
     await this.ctx?.close();

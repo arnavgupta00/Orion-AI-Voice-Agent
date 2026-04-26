@@ -179,6 +179,18 @@ export class AgentClient {
     this.bridge = null;
   }
 
+  private _muted = false;
+  get isMuted() { return this._muted; }
+
+  setMuted(muted: boolean): void {
+    this._muted = muted;
+    if (this.sfu) {
+      this.sfu.setMicMuted(muted);
+    } else {
+      this.mic.setMuted(muted);
+    }
+  }
+
   interrupt(): void {
     cancelWebSpeech();
     this.pcm.stop();

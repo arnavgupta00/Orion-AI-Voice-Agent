@@ -59,6 +59,7 @@ export default function AgentPanel() {
   const [running, setRunning] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  const [muted, setMutedState] = useState(false);
   const clientRef = useRef<AgentClient | null>(null);
   const { state, error, bridge } = useAgentSession();
   const [pairedToast, setPairedToast] = useState<string | null>(null);
@@ -161,6 +162,13 @@ export default function AgentPanel() {
     clientRef.current = null;
     setRunning(false);
     setSessionInfo(null);
+    setMutedState(false);
+  };
+
+  const toggleMute = () => {
+    const next = !muted;
+    clientRef.current?.setMuted(next);
+    setMutedState(next);
   };
 
   const controlsDisabled = running || connecting;
@@ -175,10 +183,10 @@ export default function AgentPanel() {
         <div className="pointer-events-auto flex w-fit max-w-6xl items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#05080f]/45 px-3 py-2 shadow-[0_12px_40px_rgba(0,0,0,.25)] backdrop-blur-sm transition-[width] duration-300">
           {/* Left: title + horizontally-sliding controls */}
           <div className="flex min-w-0 items-center gap-3 overflow-hidden">
-            <span className="shrink-0 text-xs uppercase tracking-[0.3em] text-white/50">Voice Agent</span>
+            <span className="shrink-0 text-xs uppercase tracking-[0.3em] text-white/50">Orion</span>
             <div
-              className={`flex items-center gap-3 overflow-hidden transition-[max-width,opacity] duration-300 ${
-                isCollapsed ? "max-w-0 opacity-0" : "max-w-[800px] opacity-100"
+              className={`flex items-center gap-3 overflow-hidden transition-[max-width,max-height,opacity] duration-300 ${
+                isCollapsed ? "max-w-0 max-h-0 opacity-0" : "max-w-[800px] max-h-[80px] opacity-100"
               }`}
             >
               <ExecutorToggle
@@ -278,18 +286,63 @@ export default function AgentPanel() {
           <FilesSidebar />
 
           {running && (
-            <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#07111d]/55 p-1 shadow-[0_12px_32px_rgba(0,0,0,0.28)] backdrop-blur-sm">
+            <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-white/10 bg-[#07111d]/55 p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.28)] backdrop-blur-sm">
+              {/* Mic mute toggle */}
+              <button
+                onClick={toggleMute}
+                title={muted ? "Unmute microphone" : "Mute microphone"}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs transition ${
+                  muted
+                    ? "bg-rose-400/20 text-rose-200 hover:bg-rose-400/30"
+                    : "text-white/70 hover:bg-white/[0.08] hover:text-white"
+                }`}
+              >
+                {muted ? (
+                  <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                    <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
+                    <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
+                    <line x1="12" y1="19" x2="12" y2="23" />
+                    <line x1="8" y1="23" x2="16" y2="23" />
+                  </svg>
+                ) : (
+                  <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" y1="19" x2="12" y2="23" />
+                    <line x1="8" y1="23" x2="16" y2="23" />
+                  </svg>
+                )}
+                <span>{muted ? "Muted" : "Mic"}</span>
+              </button>
+
+              <div className="h-4 w-px bg-white/10" />
+
+              {/* Stop speaking */}
               <button
                 onClick={() => clientRef.current?.interrupt()}
-                className="rounded-md px-3 py-1.5 text-xs text-white/75 transition hover:bg-white/[0.08] hover:text-white"
+                title="Stop speaking"
+                className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-white/70 transition hover:bg-white/[0.08] hover:text-white"
               >
-                Interrupt
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                </svg>
+                <span>Stop</span>
               </button>
+
+              <div className="h-4 w-px bg-white/10" />
+
+              {/* End session */}
               <button
                 onClick={stop}
-                className="rounded-md bg-rose-400/15 px-3 py-1.5 text-xs text-rose-100/85 transition hover:bg-rose-400/25"
+                title="End session"
+                className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-rose-100/85 transition bg-rose-400/10 hover:bg-rose-400/25"
               >
-                End
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M18.36 6.64A9 9 0 1 1 5.64 19.36" />
+                  <line x1="12" y1="2" x2="12" y2="12" />
+                </svg>
+                <span>End</span>
               </button>
             </div>
           )}
@@ -304,8 +357,14 @@ export default function AgentPanel() {
           {!running && !connecting && (
             <button
               onClick={start}
-              className="pointer-events-auto rounded-lg border border-white/15 bg-white/[0.055] px-7 py-2.5 text-sm tracking-wide text-white/90 shadow-[0_14px_40px_rgba(0,0,0,0.3)] backdrop-blur-sm transition hover:border-white/30 hover:bg-white/[0.09]"
+              className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/15 bg-white/[0.055] px-7 py-3 text-sm tracking-wide text-white/90 shadow-[0_14px_40px_rgba(0,0,0,0.3)] backdrop-blur-sm transition hover:border-white/30 hover:bg-white/[0.09]"
             >
+              <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                <line x1="12" y1="19" x2="12" y2="23" />
+                <line x1="8" y1="23" x2="16" y2="23" />
+              </svg>
               Tap to talk
             </button>
           )}
