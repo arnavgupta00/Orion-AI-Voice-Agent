@@ -70,6 +70,8 @@ export default function SpeakingSubtitle() {
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
+  const liveRef = useRef<HTMLDivElement>(null);
+  const [userScrolled, setUserScrolled] = useState(false);
 
   const lastFinal = finalLines.at(-1) ?? "";
   const fallbackAgent =
@@ -86,6 +88,13 @@ export default function SpeakingSubtitle() {
 
   const showThinking = state === "thinking" && !lingeredAgent && !lingeredUser;
 
+  // Auto-scroll live box to bottom as agent text grows — unless user manually scrolled up.
+  useEffect(() => {
+    const el = liveRef.current;
+    if (!el || userScrolled) return;
+    el.scrollTop = el.scrollHeight;
+  }, [lingeredAgent, lingeredUser, userScrolled]);
+
   // Auto-scroll history to bottom when opened.
   useEffect(() => {
     if (historyOpen && historyRef.current) {
@@ -93,18 +102,27 @@ export default function SpeakingSubtitle() {
     }
   }, [historyOpen, finalLines.length]);
 
+  // Reset user-scroll flag when agent finishes speaking (new turn starts fresh).
+  useEffect(() => {
+    if (state === "listening" || state === "user_speaking") {
+      setUserScrolled(false);
+    }
+  }, [state]);
+
   // Close history when a new partial starts (user is speaking again).
   useEffect(() => {
     if (userPartial) setHistoryOpen(false);
   }, [userPartial]);
 
+  const hasLiveContent = showThinking || !!lingeredUser || !!lingeredAgent;
+
   return (
-    <div className="relative w-full">
+    <div className="relative w-full max-w-3xl mx-auto">
       {/* ── History panel (slides up above the caption) ── */}
       {historyOpen && (
         <div
           ref={historyRef}
-          className="absolute bottom-full left-0 right-0 mb-2 max-h-60 overflow-y-auto rounded-xl bg-black/70 px-4 py-3 backdrop-blur-md animate-in slide-in-from-bottom-2 duration-200"
+          className="absolute bottom-full left-0 right-0 mb-2 max-h-64 overflow-y-auto rounded-xl bg-black/75 px-4 py-3 backdrop-blur-md animate-in slide-in-from-bottom-2 duration-200"
           onClick={(e) => e.stopPropagation()}
         >
           {finalLines.length === 0 ? (
@@ -154,25 +172,35 @@ export default function SpeakingSubtitle() {
         </div>
       )}
 
-      {/* ── Live caption area ── */}
+      {/* ── Live caption box — fixed height, scrollable ── */}
       <div
-        className="min-h-12 cursor-pointer space-y-1 text-center"
-        title="Click to view conversation history"
+        ref={liveRef}
+        onScroll={() => {
+          const el = liveRef.current;
+          if (!el) return;
+          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+          setUserScrolled(!atBottom);
+        }}
+        className="max-h-36 overflow-y-auto rounded-xl px-4 py-2 cursor-pointer scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"
+        title="Scroll to read · Click to view full history"
         onClick={() => setHistoryOpen((o) => !o)}
       >
+        {!hasLiveContent && (
+          <p className="text-center text-sm text-white/20 py-1">Click to view history</p>
+        )}
         {showThinking && (
-          <div className="flex items-center justify-center gap-2 text-sm font-medium tracking-wide text-amber-100/75">
+          <div className="flex items-center justify-center gap-2 py-1 text-sm font-medium tracking-wide text-amber-100/75">
             <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-300 animate-pulse" />
             Thinking…
           </div>
         )}
         {lingeredUser && (
           <p
-            className={`mx-auto max-w-3xl px-2 text-center text-lg font-medium leading-7 text-cyan-200 transition-opacity duration-700 sm:text-xl [text-shadow:0_2px_16px_rgba(0,0,0,0.85)] ${
+            className={`text-center text-base font-medium leading-6 text-cyan-200 transition-opacity duration-700 [text-shadow:0_2px_16px_rgba(0,0,0,0.85)] ${
               fadingUser ? "opacity-0" : "opacity-100"
             }`}
           >
-            <span className="mr-2 rounded-full bg-cyan-500/20 px-2 py-0.5 text-xs font-semibold uppercase tracking-wider text-cyan-200/90">
+            <span className="mr-2 rounded-full bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-200/90">
               You
             </span>
             {lingeredUser}
@@ -180,18 +208,30 @@ export default function SpeakingSubtitle() {
         )}
         {lingeredAgent && (
           <p
-            className={`mx-auto max-w-3xl px-2 text-center text-lg font-medium leading-7 text-amber-100 transition-opacity duration-700 sm:text-xl [text-shadow:0_2px_16px_rgba(0,0,0,0.85)] ${
+            className={`mt-1 text-center text-base font-medium leading-6 text-amber-100 transition-opacity duration-700 [text-shadow:0_2px_16px_rgba(0,0,0,0.85)] ${
               fadingAgent ? "opacity-0" : "opacity-100"
             }`}
           >
-            <span className="mr-2 rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-semibold uppercase tracking-wider text-amber-200/90">
+            <span className="mr-2 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-200/90">
               Agent
             </span>
             {lingeredAgent}
           </p>
         )}
-        {!showThinking && !lingeredUser && !lingeredAgent && (
-          <p className="text-sm text-white/20">Click to view history</p>
+        {/* Scroll-to-bottom nudge when user has scrolled up */}
+        {userScrolled && (
+          <div className="sticky bottom-0 flex justify-center pt-1">
+            <button
+              className="rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white/40 hover:text-white/70 backdrop-blur-sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                setUserScrolled(false);
+                if (liveRef.current) liveRef.current.scrollTop = liveRef.current.scrollHeight;
+              }}
+            >
+              ▾ latest
+            </button>
+          </div>
         )}
       </div>
     </div>

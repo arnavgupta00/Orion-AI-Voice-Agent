@@ -186,7 +186,7 @@ export class Brain {
       prompt = `${this.pendingTurn.text} ${prompt}`.trim();
     }
 
-    const debounceMs = this.deps.executorMode === "codex" ? 1800 : 800;
+    const debounceMs = this.deps.executorMode === "codex" ? 800 : 800;
     const timer = setTimeout(() => {
       this.pendingTurn = null;
       void this.runTurn(prompt).catch((e) =>

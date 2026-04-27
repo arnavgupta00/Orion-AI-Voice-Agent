@@ -171,6 +171,15 @@ export default function AgentPanel() {
     setMutedState(next);
   };
 
+  /** Interrupt the AI's current turn and ensure mic is live so the user can speak immediately. */
+  const takeTurn = () => {
+    clientRef.current?.interrupt();
+    if (muted) {
+      clientRef.current?.setMuted(false);
+      setMutedState(false);
+    }
+  };
+
   const controlsDisabled = running || connecting;
 
   return (
@@ -318,16 +327,23 @@ export default function AgentPanel() {
 
               <div className="h-4 w-px bg-white/10" />
 
-              {/* Stop speaking */}
+              {/* My Turn — interrupt AI and unmute mic */}
               <button
-                onClick={() => clientRef.current?.interrupt()}
-                title="Stop speaking"
-                className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs text-white/70 transition hover:bg-white/[0.08] hover:text-white"
+                onClick={takeTurn}
+                title="End AI turn and take the mic"
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  state === "thinking" || state === "speaking"
+                    ? "bg-indigo-500/25 text-indigo-200 hover:bg-indigo-500/40 ring-1 ring-indigo-400/30"
+                    : "text-white/60 hover:bg-white/[0.08] hover:text-white"
+                }`}
               >
-                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="23" />
+                  <line x1="8" y1="23" x2="16" y2="23" />
                 </svg>
-                <span>Stop</span>
+                <span>My Turn</span>
               </button>
 
               <div className="h-4 w-px bg-white/10" />
