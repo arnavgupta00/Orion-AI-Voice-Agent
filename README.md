@@ -1,143 +1,202 @@
-# Voice Agent
+# Orion AI Voice Agent
 
-Real-time, low-latency voice assistant running entirely on **Cloudflare Workers + Durable Objects**.
-The pipeline is split into three clearly-segmented stages:
+Orion is a real-time AI voice agent that runs on Cloudflare Workers and Durable Objects, with streaming speech-to-text, streaming LLM output, low-latency text-to-speech, barge-in interruption, and an optional local Codex bridge for controlling a developer machine by voice.
 
-```
-┌──────────────────────┐    ┌──────────────────────┐    ┌──────────────────────┐
-│  1. SPEECH-TO-TEXT   │ →  │   2. LLM PROCESSING  │ →  │  3. TEXT-TO-SPEECH   │
-│      🔒 LOCKED        │    │       🔒 LOCKED       │    │     ✏️  EDITABLE      │
-│                      │    │                      │    │                      │
-│  Deepgram nova-3     │    │  OpenAI-compatible   │    │  Deepgram aura-2     │
-│  (WSS, interim)      │    │  streaming deltas    │    │  (per-sentence WSS)  │
-└──────────────────────┘    └──────────────────────┘    └──────────────────────┘
-```
+The goal is simple: talk to an agent, get a spoken response quickly, and let the same interface switch between a cloud LLM and a local coding assistant.
 
-Stage 1 and Stage 2 are **stable** — their event contracts are consumed by the
-turn-taking FSM and the response planner, so don't modify them unless you're
-swapping the vendor itself. **Stage 3 (TTS) is the editable surface** — voice,
-vendor, prosody, playback, and caching all live there.
+<p align="center">
+  <img src="./docs/images/orion-cloud-llm.png" alt="Orion in Cloud LLM mode" width="100%" />
+</p>
 
-Each stage has its own README with the contract and tuning notes:
+<p align="center">
+  <img src="./docs/images/orion-codex-bridge.png" alt="Orion connected to the Codex bridge" width="100%" />
+</p>
 
-- [`apps/worker/src/providers/stt/README.md`](apps/worker/src/providers/stt/README.md) — Stage 1 🔒
-- [`apps/worker/src/providers/llm/README.md`](apps/worker/src/providers/llm/README.md) — Stage 2 🔒
-- [`apps/worker/src/providers/tts/README.md`](apps/worker/src/providers/tts/README.md) — Stage 3 ✏️
+## What Makes It Interesting
 
----
+- Real-time voice loop: browser microphone to Cloudflare Worker over WebSocket, then streamed audio back to the browser.
+- Durable Object per session: each call has isolated runtime state, transcript buffering, provider streams, and cancellation control.
+- Low-latency response planning: the LLM stream is split into speakable sentence chunks so TTS can start before the full answer is complete.
+- Barge-in support: when the user interrupts, active LLM and TTS streams are aborted and the session returns to listening.
+- Dual execution modes: run fully in the cloud, or pair with a local bridge that proxies voice turns into Codex or Claude on the user's Mac.
+- Visual voice interface: fullscreen WebGL orb, state-aware controls, live transcript history, model selection, reasoning selection, mute, end-call, and bridge pairing.
+
+## Live Demo
+
+- Web app: https://voice-agent-web.adv-dep-test.workers.dev
+- Worker API: https://voice-agent-worker.adv-dep-test.workers.dev
+
+The deployed demo may require configured server-side provider secrets for full speech and LLM functionality.
 
 ## Architecture
 
+```text
+Browser
+  |
+  | 16 kHz PCM audio over WebSocket
+  v
+Cloudflare Worker
+  |
+  v
+VoiceSession Durable Object
+  |-- STT provider: Deepgram nova-3
+  |-- Turn state machine
+  |-- LLM provider: Workers AI or OpenAI-compatible endpoint
+  |-- Tool registry
+  |-- Sentence planner
+  |-- TTS provider: Deepgram or ElevenLabs
+  |
+  | streamed audio chunks
+  v
+Browser playback
 ```
-                ┌──────────────┐  WebSocket (PCM 16k mono)   ┌────────────────────┐
-   Browser ───▶ │ AgentClient  │ ───────────────────────▶   │ VoiceSessionDO     │
-   (mic)        │  + Worklet   │  ◀───  audio chunks ────   │ (1 per call)        │
-                └──────────────┘                            │   │                 │
-                                                            │   ▼                 │
-                                                            │ VoiceAgentRuntime  │
-                                                            │   ├─ STT (Stage 1) │
-                                                            │   ├─ TurnFSM       │
-                                                            │   ├─ LLM (Stage 2) │
-                                                            │   ├─ Planner       │
-                                                            │   └─ TTS (Stage 3) │
-                                                            └────────────────────┘
+
+Optional local agent path:
+
+```text
+Browser UI
+  |
+  v
+Cloudflare VoiceSessionDO
+  |
+  v
+Local bridge on ws://127.0.0.1:8585
+  |
+  | authenticated pairing token
+  v
+Codex / Claude executor on the local machine
 ```
 
-Per-call **Durable Object** holds: WebSocket, STT stream, LLM stream, TTS
-stream, transcript buffer, and the FSM. One DO == one call == one isolated
-runtime.
+## Monorepo Layout
 
-### Pipeline detail
+```text
+apps/
+  web/             Next/Vite frontend and Cloudflare Worker web deployment
+  worker/          Cloudflare Worker, Durable Object runtime, STT/LLM/TTS providers
+  local-bridge/    Local WebSocket daemon for Codex/Claude execution
+  mac-mcp/         macOS MCP tools for local machine control
 
-1. **Mic capture** — `AudioWorklet` downsamples to 16 kHz / 16-bit / mono PCM,
-   posts frames over WebSocket as binary.
-2. **STT (locked)** — Deepgram `nova-3` over WSS streams `partial` and `final`
-   transcripts. `endpointing=300ms`, `utterance_end_ms=1200`,
-   `filler_words=false` so "um/uh" don't trigger anything.
-3. **Turn FSM** — `IDLE → LISTENING → USER_SPEAKING → END_OF_TURN_PENDING →
-   THINKING → SPEAKING → IDLE`. Drives both the orb's color and the barge-in
-   gate.
-4. **LLM (locked)** — `OpenAICompatibleLLMProvider` streams deltas. As soon as
-   the planner sees a complete sentence it dispatches it to TTS.
-5. **Planner** — buffers LLM deltas, splits on sentence boundaries, calls
-   `tts.synthesize()` per sentence so audio starts before the LLM finishes.
-6. **TTS (editable)** — Deepgram `aura-2-asteria-en` streams audio chunks back
-   over the same DO WebSocket. Browser plays via `MediaSource` / Web Audio.
-7. **Barge-in** — Deepgram `partial` event with ≥2 words OR ≥6 chars while the
-   FSM is `THINKING` or `SPEAKING` triggers `tts.abort()` + `llm.abort()` and
-   the FSM hard-resets to `LISTENING`. Sub-300 ms perceived interrupt.
+packages/
+  shared/          Shared protocol, schemas, and provider types
+```
 
----
+## Voice Pipeline
 
-## Latencies (measured, p50)
+1. The browser captures microphone audio and sends PCM frames to the Worker.
+2. Deepgram streams interim and final transcripts into the session runtime.
+3. The turn state machine tracks listening, speaking, thinking, and interruption states.
+4. The LLM streams deltas back as soon as tokens are available.
+5. The planner flushes complete sentences into TTS while the LLM is still generating.
+6. TTS audio streams back to the browser through the same session.
+7. If the user speaks over the agent, active LLM and TTS work is cancelled.
 
-End-to-end "user finishes word → first audio reaches speaker":
+## Modes
 
-| Hop                                               | p50      | Notes                                  |
-| ------------------------------------------------- | -------- | -------------------------------------- |
-| Mic → DO over WSS                                 | ~25 ms   | WebSocket, single hop, PCM frames      |
-| Deepgram STT first interim                        | ~120 ms  | nova-3 streaming                       |
-| End-of-utterance (silence → final)                | 300 ms   | `endpointing=300`                       |
-| LLM first delta (gpt-4o-mini, OpenAI)             | ~280 ms  | OpenAI streaming TTFT                  |
-| First sentence flushed to TTS                     | ~450 ms  | Planner waits for sentence boundary    |
-| Deepgram TTS first audio chunk                    | ~150 ms  | aura-2 WSS                             |
-| DO → browser audio play                           | ~30 ms   | binary frame, no transcoding           |
-| **Total user-stops → first audio**                | **~1.0–1.4 s** | Dominated by LLM TTFT + sentence boundary |
-| **Barge-in (user speaks → TTS stops)**            | **~250 ms** | Partial transcript gate, immediate `abort()` |
-| Connect (POST /session → WS open → mic ready)     | 5–7 s    | One-time, shown as "Connecting…" UI    |
+### Cloud LLM
 
-Numbers above measured against:
+The default mode runs entirely server-side on Cloudflare. It can use Workers AI or any OpenAI-compatible model provider configured through Worker secrets and environment variables.
 
-- Cloudflare Worker in `iad` colo
-- OpenAI `gpt-4o-mini`, `OPENAI_BASE_URL=https://api.openai.com/v1`
-- Deepgram `nova-3` (STT) + `aura-2-asteria-en` (TTS)
+### Codex Bridge
 
-Swap the LLM to **Workers AI** (`@cf/meta/llama-3.1-8b-instruct`) to drop TTFT
-to ~120 ms (cuts total to ~750 ms) at the cost of model quality.
+Codex mode uses Orion as a voice frontend for a local coding agent. The browser stores a pairing token, the local bridge listens only on localhost, and the bridge launches the configured executor from the user's machine.
 
----
+## Quick Start
 
-## Quick start
+Requirements:
+
+- Node.js 20+
+- pnpm 10+
+- Cloudflare Wrangler
+- Provider keys for live STT/TTS/LLM usage
 
 ```bash
 pnpm install
 cp .env.example .env
-
-# Two terminals
-pnpm --filter @voice-agent/worker dev   # http://localhost:8787
-pnpm --filter @voice-agent/web    dev   # http://localhost:3000
 ```
 
-## Deploy
+Run the Worker and web app in separate terminals:
 
 ```bash
-# Backend
-cd apps/worker
-wrangler secret put DEEPGRAM_API_KEY
-wrangler secret put OPENAI_API_KEY
-pnpm deploy
-
-# Frontend
-cd ../web
-CLOUDFLARE_ACCOUNT_ID=<your-id> pnpm run deploy
+pnpm --filter @voice-agent/worker dev
+pnpm --filter @voice-agent/web dev
 ```
 
-## Frontend
+Local URLs:
 
-- React + Vite + Cloudflare Workers (vinext).
-- Fullscreen sci-fi orb (`@react-three/fiber` + custom GLSL):
-  faceted shell with FBM displacement, geodesic cage, fresnel aura, orbiting
-  spark ring, nebula background, parallax starfield.
-- State pill + transcript float over the canvas (no panel separation).
-- Per-state palette (idle indigo, listening cyan, thinking prismatic, speaking
-  amber, error red).
+- Worker: http://localhost:8787
+- Web: http://localhost:3000
 
-## Where to look
+## Local Bridge
 
-See [tree.md](./tree.md) for the annotated file tree and "common task → files
-to open" recipes.
+Start the bridge when using Codex or Claude mode:
 
-## Security
+```bash
+pnpm --filter @voice-agent/local-bridge dev
+```
 
-API keys live server-side only. The browser receives short-lived auth tokens
-via `POST /session` and never touches Deepgram / OpenAI / ElevenLabs directly.
+On first run, the bridge generates a pairing token. Paste that token into the web app or open the generated pairing URL. The bridge is intended to stay on `127.0.0.1`.
+
+## Configuration
+
+Secrets should be set through Wrangler or local ignored env files, never committed to Git.
+
+Common Worker secrets:
+
+```bash
+wrangler secret put DEEPGRAM_API_KEY
+wrangler secret put OPENAI_API_KEY
+wrangler secret put ELEVENLABS_API_KEY
+wrangler secret put BRAVE_SEARCH_API_KEY
+```
+
+Cloudflare-specific deploy credentials, account IDs, and API tokens should stay outside the public repository.
+
+## Deployment
+
+Backend Worker:
+
+```bash
+cd apps/worker
+pnpm run deploy
+```
+
+Frontend Worker:
+
+```bash
+cd apps/web
+pnpm run deploy
+```
+
+Set required Cloudflare account configuration in your shell, CI environment, or Wrangler profile instead of hardcoding it in the repository.
+
+## Security Posture
+
+- API keys are server-side only.
+- Browser clients receive short-lived session data from `POST /session`.
+- Deepgram, OpenAI-compatible, ElevenLabs, Cloudflare, and Brave credentials are not meant to be exposed to the browser.
+- Local bridge pairing uses a shared token and localhost WebSocket binding.
+- Public examples should contain placeholders only.
+- Build artifacts, `.env` files, `.wrangler`, and provider secrets should remain ignored.
+
+Before publishing changes publicly, run:
+
+```bash
+git status --short
+git ls-files | grep -E '(^|/)(\\.env|\\.dev\\.vars|\\.wrangler|dist|build|\\.next|.*tsbuildinfo)'
+```
+
+The command should not show private env files, deploy output, or generated build metadata.
+
+## Important Files
+
+- [Worker runtime](./apps/worker/src/durable-objects/VoiceSessionDO.ts)
+- [Voice brain](./apps/worker/src/runtime/Brain.ts)
+- [Provider selection](./apps/worker/src/config/providers.ts)
+- [Web voice panel](./apps/web/src/components/AgentPanel.tsx)
+- [Browser voice client](./apps/web/src/lib/agent-client.ts)
+- [Local bridge server](./apps/local-bridge/src/server.ts)
+- [Annotated file tree](./tree.md)
+
+## Status
+
+Orion is a working prototype focused on real-time voice UX, Cloudflare-native session orchestration, and voice-driven developer workflows. The code is structured so reviewers can inspect the realtime pipeline, provider abstraction, and local agent bridge independently.
